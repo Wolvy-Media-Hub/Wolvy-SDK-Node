@@ -31,7 +31,7 @@ const wolvy = new Wolvy({
 | Option | Default | |
 |---|---|---|
 | `apiKey` | `process.env.WOLVY_API_KEY` | A Developer API key, created in the dashboard (Settings → API) with the scopes you need |
-| `baseUrl` | `https://api.wolvy.net/v1` | Include the `/v1` |
+| `baseUrl` | `https://api.wolvy.net/v1` | Include the `/v1`. Must be `https://` (`http://` only for `localhost`, `127.0.0.1` and `[::1]`); redirects are not followed |
 | `timeout` | `60000` | Milliseconds per attempt; `0` waits forever |
 | `maxRetries` | `2` | See [Retries](#retries-and-idempotency) |
 | `fetch` | global `fetch` | Any compatible implementation (a proxy agent, a test double) |
@@ -81,7 +81,7 @@ One method per endpoint, grouped by resource. Request parameters and answers use
 | `wolvy.analytics` | `overview(params)`, `daily(params)`, `countries(params)`, `devices(params)`, `video(videoId)` | `/v1/analytics/…`, `GET /v1/videos/{id}/analytics` |
 | `wolvy.usage` | `retrieve()`, `history(params)`, `retrievePlan()` | `GET /v1/usage`, `GET /v1/usage/history`, `GET /v1/plan` |
 | `wolvy.sessions` | `list(params)`, `retrieve(sessionId)`, `listForVideo(videoId, params)` | `/v1/sessions…`, `GET /v1/videos/{id}/sessions` |
-| `wolvy.viewers` | `list(params)`, `retrieve(viewerId, params)`, `listSharing(params)` | `/v1/viewers…`, `GET /v1/analytics/sharing` |
+| `wolvy.viewers` | `list(params)`, `retrieve(viewerId, params)`, `revokeDownloads(viewerId)`, `listSharing(params)` | `/v1/viewers…`, `DELETE /v1/viewers/{viewer_id}/downloads`, `GET /v1/analytics/sharing` |
 | `wolvy.securityEvents` | `list(params)` | `GET /v1/security-events` |
 | `wolvy.webhookEndpoints` | `list()`, `create(params)`, `retrieve(id)`, `update(id, params)`, `delete(id)`, `sendTest(id)` | `/v1/webhook-endpoints…` |
 | `wolvy.webhookDeliveries` | `list(params)` | `GET /v1/webhook-deliveries` |
@@ -112,9 +112,9 @@ Short lists (captions, chapters, moments, tags, webhook endpoints, daily analyti
 
 ## The three helpers
 
-### `signViewerToken(viewerId, ttlSeconds, secret, { video, now? })`
+### `signViewerToken(viewerId, ttlSeconds, secret, { video, now?, allowDownload? })`
 
-Signs a [viewer token](https://docs.wolvy.net/viewer-tokens/) (`vt`) for one video on your server, with no request — the token is **byte-identical** to the `vt` that `POST /v1/videos/{id}/playback-tokens` returns for the same viewer id, video, lifetime and second, and it matches the docs' published test vector.
+Signs a [viewer token](https://docs.wolvy.net/viewer-tokens/) (`vt`) for one video on your server, with no request — the token is **byte-identical** to the `vt` that `POST /v1/videos/{id}/playback-tokens` returns for the same viewer id, video, lifetime, second and download claim, and it matches the docs' published test vector.
 
 ```js
 import { signViewerToken } from '@wolvy/node';
@@ -127,12 +127,13 @@ const vt = signViewerToken(String(user.id), 3600, process.env.WOLVY_VIEWER_SECRE
 - `secret`: the account's signing secret (dashboard: Settings → Watermark → Signing secret), as text — never hex-decode it.
 - `options.video` (required): the Wolvy video id the token plays. Wolvy plays a token **only for the video it names** and refuses one that names none, so a token copied out of one page cannot open your other videos. A page with several players signs one token for each.
 - `options.now`: the signing time (Unix seconds or a `Date`), for tests.
+- `options.allowDownload`: lets the viewer download the video in your app. See [Offline downloads](#offline-downloads).
 
 Invalid input throws a `TypeError` or `RangeError`; so does a call without `options.video`. `viewerTokenVideo(vt)` reads the video a token names, without the secret (for checks, never for access decisions).
 
 ### `verifyWebhook(rawBody, signatureHeader, secret, tolerance = 300)`
 
-Checks the `Wolvy-Signature: t=…,v1=…` header — HMAC-SHA256 over `"{t}.{raw body}"` with the endpoint's `whsec_…` secret, compared in constant time — and that `t` is within `tolerance` seconds of now. Returns the parsed, typed event, or throws `WolvySignatureVerificationError` (`code`: `missing_signature_header`, `invalid_signature_header`, `signature_mismatch`, `timestamp_outside_tolerance`, `invalid_payload`).
+Checks the `Wolvy-Signature: t=…,v1=…` header — HMAC-SHA256 over `"{t}.{raw body}"` with the endpoint's `whsec_…` secret, compared in constant time — and that `t` is within `tolerance` seconds of now (`0` or `Infinity` skips the time check, to re-verify a stored delivery). Returns the parsed, typed event, or throws `WolvySignatureVerificationError` (`code`: `missing_signature_header`, `invalid_signature_header`, `signature_mismatch`, `timestamp_outside_tolerance`, `invalid_payload`).
 
 `rawBody` must be the **exact bytes received** — a string or a Buffer read before any JSON parser. A re-serialised object never matches.
 
@@ -205,7 +206,31 @@ embedUrl('a1b2c3d4e5f60718293a', 42, vt);
 // https://embed.wolvy.stream/a1b2c3d4e5f60718293a/NDI=?vt=eyJ2aWQiOi…
 ```
 
-`accountId` is the number from `wolvy.account.retrieve()` (`id`), base64-encoded as text. A token signed for another video, or for none, throws a `RangeError`, since Wolvy would refuse it. The URL is the same one every video object's `embed_url` and the playback-token answer carry. Opened directly in a browser it shows a 403 page — no Referer reaches the domain check — so test it inside an iframe on an allowed page.
+`accountId` is the number from `wolvy.account.retrieve()` (`id`), base64-encoded as text. A `videoId` that is not 1 to 64 letters, digits, `-` or `_`, and a token signed for another video or for none, throw a `RangeError`, since Wolvy would refuse them. The URL is the same one every video object's `embed_url` and the playback-token answer carry. Opened directly in a browser it shows a 403 page — no Referer reaches the domain check — so test it inside an iframe on an allowed page.
+
+## Offline downloads
+
+A viewer token can also let the viewer download the video and watch it offline.
+
+- Downloads work only in your own apps built on the Wolvy mobile SDKs 1.0.0 or later. Never in a browser.
+- Turn it on in the dashboard under **Settings → Offline**. That needs a Multi-DRM plan, and app protection set up for at least one of your allowed apps.
+- Each token must allow the download. `allowDownload: true` gives the account's number of days. A number from 1 to 30 gives fewer days. The token can lower the account's days but never raise them: Wolvy uses the smaller. Without it, or with `false`, the token only streams. Any other value throws a `TypeError` or `RangeError`.
+- Revoking takes effect when the phone next goes online. A phone that stays offline plays until its licence ends.
+- `revokeDownloads()` trims the viewer id as signing does. A viewer id containing `/` can be signed, but its downloads cannot be revoked through the API (the id travels in the URL path), so `revokeDownloads()` refuses it: give tokens that allow downloads viewer ids without `/`.
+
+```js
+// Signed locally: the account's days (true), or fewer (1 to 30).
+const vt = signViewerToken(String(user.id), 3600, process.env.WOLVY_VIEWER_SECRET, { video: videoId, allowDownload: true });
+const weekOnly = signViewerToken(String(user.id), 3600, process.env.WOLVY_VIEWER_SECRET, { video: videoId, allowDownload: 7 });
+
+// Or minted by the API: token.allow_download is false, true or the days.
+const token = await wolvy.playback.createToken(videoId, { viewer_id: 'user-8813', allow_download: 7 });
+
+// Take back every download of a viewer (scope playback:sign).
+const { revoked } = await wolvy.viewers.revokeDownloads('user-8813'); // how many were active
+```
+
+`(await wolvy.account.retrievePlayerSettings()).offline` shows the account's rules: `enabled`, `days`, `devices` and `allow_software_drm`. Refused downloads appear as `download_refused` security events, with `details.reason` `offline_device_limit` or `offline_revoked`.
 
 ## Errors
 
@@ -248,7 +273,9 @@ Fields: `status` (HTTP status, `null` without an answer), `code`, `type`, `messa
 
 - **Retried** (up to `maxRetries`, default 2): network errors, timeouts, `429`, `408`, `409 request_in_progress` and every `5xx`. The wait follows `Retry-After` (or `X-RateLimit-Reset`) when the API sends it, otherwise about 0.5 s, 1 s, 2 s … with jitter. A wait over 60 seconds — a daily limit — is not slept through: the `WolvyRateLimitError` is thrown at once. Your `signal` stops a call immediately, retries included.
 - **Never retried**: other `4xx` answers, which would fail the same way again.
-- **Idempotency keys**: every `POST` that changes something carries a new random `Idempotency-Key`, reused by that call's retries. If an answer is lost after the API did the work, the retry gets the stored answer (`Idempotent-Replay: true`) instead of creating a second video, folder or endpoint. Pass `{ idempotencyKey: 'your-key' }` to make a `POST` safe across your own retries too (the API remembers keys for 24 hours), or `{ idempotencyKey: null }` to send none — such a `POST` is then only retried after a `429`.
+- **`DELETE` is retried only after a `429`**, or after a connection error that happened before the request was sent (the name did not resolve, or the connection was refused or timed out while connecting). After a timeout, a dropped connection or a `5xx`, the `DELETE` may already have run: chapters and moments are deleted by position and the rest renumbered, so a repeat would delete the next one, and any other repeated `DELETE` would answer `404` for what the first one deleted. Check the state before you send it again yourself.
+- **A `PATCH` to a chapter or moment** (`chapters.update`, `moments.update`) follows the same rule: it names the item by position, and a new start time or timestamp re-sorts the list, so a repeat could change another item. Other `PATCH` requests are retried as before.
+- **Idempotency keys**: every `POST` that changes something carries a new random `Idempotency-Key`, reused by that call's retries. If an answer is lost after the API did the work, the retry gets the stored answer (`Idempotent-Replay: true`) instead of creating a second video, folder or endpoint. Pass `{ idempotencyKey: 'your-key' }` to make a `POST` safe across your own retries too (the API remembers keys for 24 hours): 1 to 255 printable ASCII characters, not only spaces (a UUID is ideal); anything else throws a `TypeError` before sending. Pass `{ idempotencyKey: null }` to send none — such a `POST` is then only retried after a `429` or a connection error before sending.
 - **Minting playback tokens** (`wolvy.playback.createToken`) sends **no** `Idempotency-Key`, as the [docs advise](https://docs.wolvy.net/viewer-tokens/#sign-with-api): minting changes nothing, a replay would hand back a token minted earlier (possibly expired), and the API would store every answer for 24 hours. Because minting twice is harmless, it is still retried after network errors, timeouts, `429` and `5xx`. A key you pass explicitly is sent as usual; do not reuse one across mints.
 
 ## TypeScript

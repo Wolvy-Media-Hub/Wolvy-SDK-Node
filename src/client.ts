@@ -45,7 +45,7 @@ export class Wolvy {
   readonly usage: Usage;
   /** /v1/sessions and /v1/videos/{id}/sessions. */
   readonly sessions: Sessions;
-  /** /v1/viewers and /v1/analytics/sharing. */
+  /** /v1/viewers (with /downloads) and /v1/analytics/sharing. */
   readonly viewers: Viewers;
   /** /v1/security-events. */
   readonly securityEvents: SecurityEvents;

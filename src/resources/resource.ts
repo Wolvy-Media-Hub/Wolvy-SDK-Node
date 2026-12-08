@@ -36,10 +36,19 @@ export abstract class APIResource {
   }
 }
 
-/** A string path parameter (video id, tag, language, session id), URL-encoded. */
+/**
+ * A string path parameter (video id, tag, language, session id), URL-encoded.
+ *
+ * "." and ".." are refused: encodeURIComponent leaves them as they are, and the URL parser
+ * would then remove them as dot segments, sending the request to the parent resource instead
+ * (`tags.remove(id, '..')` would become `DELETE /videos/{id}`).
+ */
 export function seg(value: unknown, name: string): string {
   if (typeof value !== 'string' || value === '') {
     throw new TypeError(`Wolvy: '${name}' must be a non-empty string.`);
+  }
+  if (value === '.' || value === '..') {
+    throw new TypeError(`Wolvy: '${name}' cannot be '${value}'.`);
   }
   return encodeURIComponent(value);
 }

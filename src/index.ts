@@ -32,6 +32,7 @@ export {
   signViewerToken,
   viewerTokenVideo,
   VIEWER_ID_MAX_BYTES,
+  VIEWER_TOKEN_MAX_DOWNLOAD_DAYS,
   VIEWER_TOKEN_MAX_TTL,
   VIEWER_TOKEN_MIN_TTL,
   type SignViewerTokenOptions,

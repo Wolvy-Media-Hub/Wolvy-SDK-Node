@@ -142,5 +142,65 @@
         "video": "x",
         "vt": "eyJ2aWQiOiJzYXJhQGV4YW1wbGUuY29tIiwiZXhwIjoxNzk1MDIxNjE0LCJ2aWRlbyI6IngifQ.UBGV4tI_T1btySnKbKM1YgDnsx5LWqHM8SCDUcyDGLE",
         "exp": 1795021614
+    },
+    {
+        "secret": "d80d15d09b7c0e56b4d787f6a212ed8bf8d53c761b6df521278f030cb12a7781",
+        "viewer_id": "user-8813",
+        "now": 1789996400,
+        "ttl": 3600,
+        "video": "a1b2c3d4e5f60718293a",
+        "dl": true,
+        "vt": "eyJ2aWQiOiJ1c2VyLTg4MTMiLCJleHAiOjE3OTAwMDAwMDAsInZpZGVvIjoiYTFiMmMzZDRlNWY2MDcxODI5M2EiLCJkbCI6dHJ1ZX0.u_fHEUHBLaao-hAXMWoqJNItrk7dqMr8UiAwNZoUbGA",
+        "exp": 1790000000
+    },
+    {
+        "secret": "d80d15d09b7c0e56b4d787f6a212ed8bf8d53c761b6df521278f030cb12a7781",
+        "viewer_id": "user-8813",
+        "now": 1789996400,
+        "ttl": 3600,
+        "video": "a1b2c3d4e5f60718293a",
+        "dl": 7,
+        "vt": "eyJ2aWQiOiJ1c2VyLTg4MTMiLCJleHAiOjE3OTAwMDAwMDAsInZpZGVvIjoiYTFiMmMzZDRlNWY2MDcxODI5M2EiLCJkbCI6N30.o9a6rodHcwvcGRtAYnSGZSS-m82Va9-y50YTKQ0Flzs",
+        "exp": 1790000000
+    },
+    {
+        "secret": "b2c5d0a7e44f1c9e0d6a3f8b7e1c2d4a5f6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d",
+        "viewer_id": "user-8813",
+        "now": 1796000000,
+        "ttl": 60,
+        "video": "a1b2c3d4e5f60718293a",
+        "dl": true,
+        "vt": "eyJ2aWQiOiJ1c2VyLTg4MTMiLCJleHAiOjE3OTYwMDAwNjAsInZpZGVvIjoiYTFiMmMzZDRlNWY2MDcxODI5M2EiLCJkbCI6dHJ1ZX0.eP1xSHY-v5wta7ulOSENgKYS3qDFq_aGPon3zLk9YfQ",
+        "exp": 1796000060
+    },
+    {
+        "secret": "b2c5d0a7e44f1c9e0d6a3f8b7e1c2d4a5f6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d",
+        "viewer_id": "élève/1",
+        "now": 1796000001,
+        "ttl": 3600,
+        "video": "Lesson_1-intro",
+        "dl": 1,
+        "vt": "eyJ2aWQiOiJcdTAwZTlsXHUwMGU4dmVcLzEiLCJleHAiOjE3OTYwMDM2MDEsInZpZGVvIjoiTGVzc29uXzEtaW50cm8iLCJkbCI6MX0.z1qbRKPbLNNJqZosTatjr1HaMATMUqaFRBzf7wgt1w8",
+        "exp": 1796003601
+    },
+    {
+        "secret": "b2c5d0a7e44f1c9e0d6a3f8b7e1c2d4a5f6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d",
+        "viewer_id": "  padded \t\n",
+        "now": 1796000002,
+        "ttl": 21600,
+        "video": "x",
+        "dl": 14,
+        "vt": "eyJ2aWQiOiJwYWRkZWQiLCJleHAiOjE3OTYwMjE2MDIsInZpZGVvIjoieCIsImRsIjoxNH0.AH_RdKwBbDpBTZYfQUChGz3iinag5BlmO9idDEo6GtQ",
+        "exp": 1796021602
+    },
+    {
+        "secret": "b2c5d0a7e44f1c9e0d6a3f8b7e1c2d4a5f6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d",
+        "viewer_id": "😀",
+        "now": 1796000003,
+        "ttl": 86400,
+        "video": "Z9Z9Z9Z9Z9Z9Z9Z9Z9Z9Z9Z9Z9Z9Z9Z9Z9Z9Z9Z9Z9Z9Z9Z9Z9Z9Z9Z9Z9Z9Z9Z9",
+        "dl": 30,
+        "vt": "eyJ2aWQiOiJcdWQ4M2RcdWRlMDAiLCJleHAiOjE3OTYwODY0MDMsInZpZGVvIjoiWjlaOVo5WjlaOVo5WjlaOVo5WjlaOVo5WjlaOVo5WjlaOVo5WjlaOVo5WjlaOVo5WjlaOVo5WjlaOVo5WjlaOSIsImRsIjozMH0.v5OyWfEyuqaFPFsI6dd6Y6p2KSa2E2rajgDXmXGLmVc",
+        "exp": 1796086403
     }
 ]

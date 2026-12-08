@@ -120,6 +120,18 @@ export interface PlayerSettings {
   viewer_link_lock: boolean;
   /** Your own Android and iOS apps allowed to play through the Wolvy mobile SDKs. */
   allowed_apps: Array<{ platform: 'android' | 'ios'; id: string }>;
+  /** Offline downloads in your apps (dashboard: Settings → Offline). */
+  offline: OfflineSettings | null;
+}
+
+export interface OfflineSettings {
+  enabled: boolean;
+  /** Days a download plays offline, counted from the download or the last renewal (1–30). */
+  days: number;
+  /** Devices per viewer that can hold downloads at the same time (1–10). */
+  devices: number;
+  /** Whether software-DRM Android phones (Widevine L3) may download, at 480p at most. */
+  allow_software_drm: boolean;
 }
 
 /* ------------------------------------------------------------------ Videos */
@@ -325,6 +337,11 @@ export interface PlaybackTokenCreateParams {
   viewer_id: string;
   /** 60–86400 seconds. Default 21600 (6 hours). */
   ttl_seconds?: number;
+  /**
+   * Offline downloads in your own app: `true` for the account's number of days, 1–30 for fewer,
+   * `false` (the default) for none. The token's days never exceed the account's.
+   */
+  allow_download?: boolean | number;
 }
 
 export interface PlaybackToken {
@@ -333,6 +350,8 @@ export interface PlaybackToken {
   viewer_id: string;
   /** Always true: every token plays only the video it was made for. */
   bound_to_video: boolean;
+  /** `false`, `true` (the account's number of days) or the number of days a download may last. */
+  allow_download: boolean | number;
   /** The signed viewer token. It plays only this video, until it expires. */
   vt: string;
   expires_at: Timestamp;
@@ -599,6 +618,14 @@ export interface SharingListParams extends CursorParams {
   grade?: SharingGrade;
 }
 
+/** DELETE /v1/viewers/{viewer_id}/downloads: the viewer's offline downloads were revoked. */
+export interface DownloadsRevoked {
+  object: 'downloads_revoked';
+  viewer_id: string;
+  /** How many active downloads were revoked (0 when there were none). */
+  revoked: number;
+}
+
 /* ------------------------------------------------------------------ Security events */
 
 export type Severity = 'info' | 'warn' | 'critical';
@@ -619,7 +646,9 @@ export type SecurityEventType =
   | 'country_not_allowed'
   | 'app_not_allowed'
   | 'viewer_token_new_network'
-  | 'viewer_concurrent_play';
+  | 'viewer_concurrent_play'
+  /** A download refused in your app; `details.reason` is `offline_device_limit` or `offline_revoked`. */
+  | 'download_refused';
 
 export interface SecurityEvent {
   id: number;

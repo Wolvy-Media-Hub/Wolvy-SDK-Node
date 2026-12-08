@@ -6,7 +6,10 @@ import Wolvy, {
   verifyWebhook,
   WolvyError,
   WolvyRateLimitError,
+  type DownloadsRevoked,
+  type OfflineSettings,
   type Page,
+  type SecurityEventType,
   type Video,
   type WolvyWebhookEvent,
 } from '@wolvy/node';
@@ -44,6 +47,24 @@ export async function examples(): Promise<void> {
   const url: string = embedUrl('v', (await wolvy.account.retrieve()).id, signViewerToken('user-1', 3600, 'secret', { video: 'v' }));
   void vt;
   void url;
+
+  // Offline downloads (2.1.0).
+  const forDownload: string = signViewerToken('user-1', 3600, 'secret', { video: 'v', allowDownload: true });
+  const forWeek: string = signViewerToken('user-1', 3600, 'secret', { video: 'v', allowDownload: 7 });
+  // @ts-expect-error: days are a number, not text
+  signViewerToken('user-1', 3600, 'secret', { video: 'v', allowDownload: '7' });
+  const minted = await wolvy.playback.createToken('v', { viewer_id: 'user-1', allow_download: 14 });
+  const allowed: boolean | number = minted.allow_download;
+  const revoked: DownloadsRevoked = await wolvy.viewers.revokeDownloads('user-1');
+  const count: number = revoked.revoked;
+  const offline: OfflineSettings | null = (await wolvy.account.retrievePlayerSettings()).offline;
+  const refused: SecurityEventType = 'download_refused';
+  void forDownload;
+  void forWeek;
+  void allowed;
+  void count;
+  void offline;
+  void refused;
 
   const endpoint = await wolvy.webhookEndpoints.create({ url: 'https://x.example/h', events: ['video.ready'] });
   const secret: string = endpoint.secret;

@@ -1,5 +1,5 @@
 {
-  "source": "Wolvy-Docs-UI/src/data/api.js and src/data/webhooks.js",
+  "source": "the API reference (docs.wolvy.net/api/) and its webhook events",
   "endpoints": [
     {
       "id": "get-health",
@@ -321,6 +321,13 @@
       "method": "GET",
       "path": "/v1/analytics/sharing",
       "scope": "analytics:read",
+      "status": 200
+    },
+    {
+      "id": "revoke-viewer-downloads",
+      "method": "DELETE",
+      "path": "/v1/viewers/{viewer_id}/downloads",
+      "scope": "playback:sign",
       "status": 200
     },
     {

@@ -1,7 +1,8 @@
 // One SDK method per Developer API endpoint: every endpoint of the docs' api.js (snapshot in
-// test/fixtures/api-endpoints.json) is called through the SDK against a fake fetch, and the
-// method, path and success status are checked. When the docs repository sits beside this
-// one (or WOLVY_DOCS_DIR points at it), the snapshot is also compared with the live api.js.
+// test/fixtures/api-endpoints.json), and every live route the docs do not list yet
+// (NOT_IN_DOCS_YET), is called through the SDK against a fake fetch, and the method, path and
+// success status are checked. When the docs repository sits beside this one (or WOLVY_DOCS_DIR
+// points at it), the snapshot is also compared with the live api.js.
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -61,6 +62,7 @@ const CALLS = {
   'list-viewers': [(w) => w.viewers.list(), '/v1/viewers'],
   'get-viewer': [(w) => w.viewers.retrieve('user 8813@x'), '/v1/viewers/user%208813%40x'],
   'sharing-report': [(w) => w.viewers.listSharing(), '/v1/analytics/sharing'],
+  'revoke-viewer-downloads': [(w) => w.viewers.revokeDownloads('user 8813@x'), '/v1/viewers/user%208813%40x/downloads'],
   'list-security-events': [(w) => w.securityEvents.list(), '/v1/security-events'],
   'list-webhook-endpoints': [(w) => w.webhookEndpoints.list(), '/v1/webhook-endpoints'],
   'create-webhook-endpoint': [(w) => w.webhookEndpoints.create({ url: 'https://example.com/h', events: ['video.ready'] }), '/v1/webhook-endpoints'],
@@ -71,13 +73,22 @@ const CALLS = {
   'list-webhook-deliveries': [(w) => w.webhookDeliveries.list(), '/v1/webhook-deliveries'],
 };
 
+/**
+ * Live on the Developer API but not in the API reference yet, in the snapshot's shape. Move
+ * each into the snapshot when the docs list it. Empty: the docs list every route.
+ */
+const NOT_IN_DOCS_YET = [];
+
 describe('endpoint coverage', () => {
-  it('has one SDK call for every endpoint of api.js, and no extra', () => {
-    assert.equal(SNAPSHOT.endpoints.length, 54);
-    assert.deepEqual(Object.keys(CALLS).sort(), SNAPSHOT.endpoints.map((e) => e.id).sort());
+  it('has one SDK call for every endpoint of api.js and every newer route, and no extra', () => {
+    assert.equal(SNAPSHOT.endpoints.length, 55);
+    for (const extra of NOT_IN_DOCS_YET) {
+      assert.ok(!SNAPSHOT.endpoints.some((e) => e.id === extra.id), `${extra.id} is in the snapshot now: drop it from NOT_IN_DOCS_YET`);
+    }
+    assert.deepEqual(Object.keys(CALLS).sort(), [...SNAPSHOT.endpoints, ...NOT_IN_DOCS_YET].map((e) => e.id).sort());
   });
 
-  for (const endpoint of SNAPSHOT.endpoints) {
+  for (const endpoint of [...SNAPSHOT.endpoints, ...NOT_IN_DOCS_YET]) {
     it(`${endpoint.method} ${endpoint.path} (${endpoint.id})`, async () => {
       const [call, path] = CALLS[endpoint.id];
       const body = endpoint.status === 204 ? undefined : { object: 'list', data: [], has_more: false, next_cursor: null };
@@ -105,7 +116,7 @@ describe('endpoint coverage', () => {
   const here = dirname(fileURLToPath(import.meta.url));
   const docs = process.env.WOLVY_DOCS_DIR ?? join(here, '..', '..', '..', 'Wolvy-Docs-UI');
   const apiJs = join(docs, 'src', 'data', 'api.js');
-  it('the snapshot still matches the docs api.js', { skip: existsSync(apiJs) ? false : 'Wolvy-Docs-UI not found' }, async () => {
+  it('the snapshot still matches the API reference', { skip: existsSync(apiJs) ? false : 'the docs source was not found (set WOLVY_DOCS_DIR)' }, async () => {
     const { ENDPOINTS } = await import(pathToFileURL(apiJs).href);
     const { EVENTS } = await import(pathToFileURL(join(docs, 'src', 'data', 'webhooks.js')).href);
     assert.deepEqual(

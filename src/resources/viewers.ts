@@ -2,6 +2,7 @@ import type { RequestOptions } from '../http.js';
 import type { PagePromise } from '../pagination.js';
 import type {
   DateRangeParams,
+  DownloadsRevoked,
   SecurityEvent,
   SecurityEventListParams,
   SessionListParams,
@@ -13,6 +14,7 @@ import type {
   ViewerSharing,
   VideoSessionListParams,
 } from '../types.js';
+import { phpTrim } from '../helpers/viewer-token.js';
 import { APIResource, seg } from './resource.js';
 
 export class Sessions extends APIResource {
@@ -50,6 +52,25 @@ export class Viewers extends APIResource {
       );
     }
     return this._request('GET', `/viewers/${seg(viewerId, 'viewerId')}`, { query: params, options });
+  }
+
+  /**
+   * DELETE /v1/viewers/{viewer_id}/downloads — revoke every active offline download of this
+   * viewer in your apps; `revoked` is how many were active. A phone deletes its files when it
+   * next goes online; a phone that stays offline plays until its licence ends. The id is trimmed
+   * as signing trims it, so the id you signed `allowDownload` tokens with finds them. A viewer id
+   * containing "/" can be signed but cannot be used in a path, so its downloads cannot be revoked
+   * through the API and it is refused here: give download tokens viewer ids without "/". Retried
+   * only after a 429, never after a lost answer. Scope playback:sign.
+   */
+  revokeDownloads(viewerId: string, options?: RequestOptions): Promise<DownloadsRevoked> {
+    const id = typeof viewerId === 'string' ? phpTrim(viewerId) : viewerId;
+    if (typeof id === 'string' && id.includes('/')) {
+      throw new TypeError(
+        "Wolvy: a viewer id containing '/' cannot be used in a path, so its downloads cannot be revoked through the API.",
+      );
+    }
+    return this._request('DELETE', `/viewers/${seg(id, 'viewerId')}/downloads`, { options });
   }
 
   /** GET /v1/analytics/sharing — the possible-sharing report, highest score first. Scope analytics:read. */

@@ -17,6 +17,8 @@ export const DEFAULT_MAX_RETRIES = 2;
 const MAX_RETRY_WAIT_MS = 60_000;
 const INITIAL_BACKOFF_MS = 500;
 const MAX_BACKOFF_MS = 8_000;
+/** Hosts a base URL may reach over plain http:// (a local server or test double). */
+const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 /** The subset of fetch the SDK uses. Node's global fetch fits; so does undici's or a test double. */
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
@@ -24,11 +26,18 @@ export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 export interface WolvyClientOptions {
   /** A Developer API key (`wv_live_…`). Default: the WOLVY_API_KEY environment variable. */
   apiKey?: string;
-  /** Default `https://api.wolvy.net/v1`. Must include the `/v1`. */
+  /**
+   * Default `https://api.wolvy.net/v1`. Must include the `/v1`, and must be `https://`
+   * (`http://` only for localhost, 127.0.0.1 and [::1]). Redirects are not followed.
+   */
   baseUrl?: string;
   /** Milliseconds to wait for each attempt's answer. Default 60000. */
   timeout?: number;
-  /** Retries after a network error, a timeout, a 429, a 409 request_in_progress or a 5xx. Default 2. */
+  /**
+   * Retries after a network error, a timeout, a 429, a 409 request_in_progress or a 5xx. Default 2.
+   * A DELETE, and a PATCH to a chapter or moment, is retried only after a 429 or a connection
+   * that never carried it: see README.
+   */
   maxRetries?: number;
   /** A fetch implementation. Default: the global fetch (Node 18+). */
   fetch?: FetchLike;
@@ -41,8 +50,9 @@ export interface RequestOptions {
   /**
    * POST only. The SDK sends a new random key on every POST that changes something and reuses
    * it for that call's retries, so a retry never runs the operation twice. Pass your own to make
-   * a POST safe across your own retries (at most 255 characters), or null to send none.
-   * Minting a playback token sends none unless you pass one (minting changes nothing).
+   * a POST safe across your own retries (1 to 255 printable ASCII characters, not only spaces;
+   * a UUID is ideal), or null to send none. Minting a playback token sends none unless you pass
+   * one (minting changes nothing).
    */
   idempotencyKey?: string | null;
   /** Milliseconds, per attempt. */
@@ -94,6 +104,15 @@ export class HttpClient {
           'Keys are created in the dashboard (Settings → API keys).',
       );
     }
+    // An API key is printable ASCII without spaces. Anything else (a line break or another
+    // control character inside it) cannot travel in a header, and the error fetch would raise
+    // quotes the header value. The message never repeats the key.
+    if (!/^[\x21-\x7e]+$/.test(apiKey.trim())) {
+      throw new TypeError(
+        'Wolvy: the API key contains spaces, line breaks or other characters an API key never has. ' +
+          'Copy it again from the dashboard (Settings → API keys).',
+      );
+    }
     const fetchImpl = options.fetch ?? (globalThis.fetch as FetchLike | undefined);
     if (typeof fetchImpl !== 'function') {
       throw new TypeError('Wolvy: no fetch available. Use Node 18 or later, or pass { fetch }.');
@@ -104,8 +123,15 @@ export class HttpClient {
     this.timeout = nonNegative(options.timeout, DEFAULT_TIMEOUT_MS, 'timeout');
     this.maxRetries = nonNegativeInt(options.maxRetries, DEFAULT_MAX_RETRIES, 'maxRetries');
     this.#defaultHeaders = { ...(options.defaultHeaders ?? {}) };
-    // Validate the base URL now rather than on the first request.
-    new URL(this.baseUrl);
+    // Validate the base URL now rather than on the first request. Every request carries the
+    // API key, so plain http:// is accepted only for a server on this machine.
+    const base = new URL(this.baseUrl);
+    if (base.protocol !== 'https:' && !(base.protocol === 'http:' && LOOPBACK_HOSTS.has(base.hostname))) {
+      throw new TypeError(
+        "Wolvy: 'baseUrl' must start with https:// so the API key is never sent unencrypted " +
+          '(http:// is accepted only for localhost, 127.0.0.1 and [::1]).',
+      );
+    }
   }
 
   /** The URL a request goes to. */
@@ -162,14 +188,31 @@ export class HttpClient {
       // by the API (Idempotent-Replay: true) instead of running twice. A POST that changes
       // nothing gets none by default: the API would store every answer for 24 hours.
       const key =
-        options.idempotencyKey !== undefined ? options.idempotencyKey : req.safeToRepeat ? null : randomUUID();
+        options.idempotencyKey !== undefined
+          ? checkIdempotencyKey(options.idempotencyKey)
+          : req.safeToRepeat
+            ? null
+            : randomUUID();
       if (key !== null) headers['Idempotency-Key'] = key;
     }
     Object.assign(headers, options.headers ?? {});
-    // A POST sent without an Idempotency-Key may have run although its answer was lost, so
-    // only a refusal that certainly ran nothing (429) is retried for it, unless running it
-    // twice is harmless.
-    const replaySafe = req.method !== 'POST' || req.safeToRepeat === true || headers['Idempotency-Key'] !== undefined;
+    // A request that may have run although its answer was lost is sent again only when running
+    // it twice is harmless:
+    // - GET, PUT and PATCH;
+    // - a POST with a usable Idempotency-Key (the API replays the first answer), or one that
+    //   changes nothing (minting a playback token);
+    // - never a DELETE: the API deletes chapters and moments by position and renumbers the rest,
+    //   so a repeated DELETE would remove the next one, and any other repeated DELETE answers 404
+    //   for what the first one deleted;
+    // - never a PATCH to a chapter or moment: it too names the item by position, and a new start
+    //   time or timestamp re-sorts the list, so a repeat could change another item.
+    // A 429 (refused before anything ran) and a connection that never carried the request are
+    // retried for every method.
+    const sentKey = headerValue(headers, 'idempotency-key');
+    const replaySafe =
+      req.method !== 'DELETE' &&
+      !(req.method === 'PATCH' && BY_POSITION.test(req.path)) &&
+      (req.method !== 'POST' || req.safeToRepeat === true || (sentKey !== undefined && isIdempotencyKey(sentKey)));
 
     for (let attempt = 0; ; attempt++) {
       let answer: RawAnswer;
@@ -177,7 +220,7 @@ export class HttpClient {
         answer = await this.#attempt(url, { method: req.method, headers, body }, timeout, options.signal);
       } catch (error) {
         const wolvyError = error as WolvyError;
-        if (wolvyError.code !== 'request_aborted' && replaySafe && attempt < maxRetries) {
+        if (wolvyError.code !== 'request_aborted' && (replaySafe || NOT_SENT.has(wolvyError)) && attempt < maxRetries) {
           await sleep(backoff(attempt), options.signal);
           continue;
         }
@@ -217,7 +260,14 @@ export class HttpClient {
     const onAbort = () => controller.abort();
     signal?.addEventListener('abort', onAbort, { once: true });
     try {
-      const requestInit: RequestInit = { method: init.method, headers: init.headers, signal: controller.signal };
+      // Redirects are not followed: the Authorization header, the body and the Idempotency-Key
+      // go only to the base URL. A 3xx answer is returned as it is and reported as an error.
+      const requestInit: RequestInit = {
+        method: init.method,
+        headers: init.headers,
+        signal: controller.signal,
+        redirect: 'manual',
+      };
       if (init.body !== undefined) requestInit.body = init.body;
       const response = await this.#fetch(url, requestInit);
       const text = await response.text();
@@ -228,13 +278,20 @@ export class HttpClient {
       return { status: response.status, headers, text };
     } catch (cause) {
       if (signal?.aborted) throw aborted(signal.reason);
+      // Belt and braces: a fetch error may quote a header value. Never let the key reach the
+      // message, and replace the original error with a plain copy of its message when the key
+      // is anywhere in it (its message, stack, properties or the errors it wraps).
+      const safeReason = describe(cause).split(this.#apiKey).join('[redacted]');
+      const safeCause = mentions(cause, this.#apiKey) ? new Error(safeReason) : cause;
       if (timedOut) {
-        throw new WolvyTimeoutError(`Wolvy API did not answer within ${timeout} ms.`, { code: 'timeout', cause });
+        throw new WolvyTimeoutError(`Wolvy API did not answer within ${timeout} ms.`, { code: 'timeout', cause: safeCause });
       }
-      throw new WolvyConnectionError(`Could not reach the Wolvy API: ${describe(cause)}`, {
+      const error = new WolvyConnectionError(`Could not reach the Wolvy API: ${safeReason}`, {
         code: 'connection_error',
-        cause,
+        cause: safeCause,
       });
+      if (neverSent(cause)) NOT_SENT.add(error);
+      throw error;
     } finally {
       if (timer !== undefined) clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
@@ -262,7 +319,10 @@ export function apiError(answer: RawAnswer): WolvyAPIError {
   const message =
     body && typeof body['message'] === 'string'
       ? body['message']
-      : `Wolvy API answered HTTP ${answer.status} without a Wolvy error body.`;
+      : answer.status >= 300 && answer.status < 400
+        ? `Wolvy API answered HTTP ${answer.status}, a redirect. The SDK does not follow redirects, ` +
+          'so your API key and request are never sent to another address: check baseUrl.'
+        : `Wolvy API answered HTTP ${answer.status} without a Wolvy error body.`;
   const ErrorClass = errorClassFor(answer.status, type);
   return new ErrorClass(message, {
     code,
@@ -381,6 +441,98 @@ function describe(cause: unknown): string {
     return inner instanceof Error ? `${cause.message} (${inner.message})` : cause.message;
   }
   return String(cause);
+}
+
+/**
+ * Whether `value` quotes `secret` anywhere: as a string, or in an object's own properties (an
+ * error's message, stack, cause and errors, and any field a fetch implementation adds, such as
+ * the request's headers), nested a few levels deep. An object too big to search in full counts
+ * as quoting it.
+ */
+function mentions(value: unknown, secret: string): boolean {
+  const state = { budget: 500, seen: new Set<object>() };
+  const search = (current: unknown, depth: number): boolean => {
+    if (typeof current === 'string') return current.includes(secret);
+    if (current === null || current === undefined) return false;
+    if (typeof current !== 'object' && typeof current !== 'function') return String(current).includes(secret);
+    if (state.seen.has(current)) return false;
+    if (depth > 6 || --state.budget < 0) return true;
+    state.seen.add(current);
+    let names: string[];
+    try {
+      names = Object.getOwnPropertyNames(current);
+    } catch {
+      return true; // an object that will not list its properties: assume the worst
+    }
+    if (current instanceof Error && !names.includes('stack')) names.push('stack');
+    for (const name of names) {
+      let property: unknown;
+      try {
+        property = (current as Record<string, unknown>)[name];
+      } catch {
+        continue;
+      }
+      if (typeof property !== 'function' && search(property, depth + 1)) return true;
+    }
+    if (current instanceof Map || current instanceof Set) {
+      for (const entry of current) {
+        if (search(entry, depth + 1)) return true;
+      }
+    }
+    return false;
+  };
+  return search(value, 0);
+}
+
+/** Connection errors the SDK marked as never sent: safe to retry whatever the method. */
+const NOT_SENT = new WeakSet<WolvyError>();
+
+/** A chapter or moment, which the API addresses by its position in the video's sorted list. */
+const BY_POSITION = /^\/videos\/[^/?#]+\/(?:chapters|moments)\/[^/?#]+\/?$/;
+
+/**
+ * Error codes of Node's fetch (undici) and the net module that come before any byte of the
+ * request is written: the name did not resolve, or the connection was refused or timed out
+ * while connecting. Anything else (a reset, our own timeout) may come after the request left.
+ */
+const NOT_SENT_CODES: ReadonlySet<string> = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'UND_ERR_CONNECT_TIMEOUT']);
+
+/** Whether a fetch failure provably happened before the request was sent. */
+function neverSent(cause: unknown): boolean {
+  let current: unknown = cause;
+  for (let depth = 0; depth < 8 && isRecord(current); depth++) {
+    const code = current['code'];
+    if (typeof code === 'string') return NOT_SENT_CODES.has(code);
+    // Several addresses tried in turn (happy eyeballs): never sent only if none took it.
+    const errors = current['errors'];
+    if (Array.isArray(errors) && errors.length > 0) return errors.every((inner) => neverSent(inner));
+    current = current['cause'];
+  }
+  return false;
+}
+
+/** A header's value, whatever the letter case of its name; undefined when absent. */
+function headerValue(headers: Record<string, string>, name: string): string | undefined {
+  let value: string | undefined;
+  for (const [key, v] of Object.entries(headers)) {
+    if (key.toLowerCase() === name) value = v;
+  }
+  return value;
+}
+
+/** 1 to 255 printable ASCII characters, not only spaces: what the API takes as a key. */
+function isIdempotencyKey(value: unknown): value is string {
+  return typeof value === 'string' && /^[\x20-\x7e]{1,255}$/.test(value) && value.trim() !== '';
+}
+
+function checkIdempotencyKey(value: unknown): string | null {
+  if (value === null) return null;
+  if (!isIdempotencyKey(value)) {
+    throw new TypeError(
+      "Wolvy: 'idempotencyKey' must be 1 to 255 printable ASCII characters, not only spaces (a UUID is ideal), or null for none.",
+    );
+  }
+  return value;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -171,6 +171,31 @@ describe('idempotency keys', () => {
     assert.equal(calls[1].headers['idempotency-key'], undefined);
   });
 
+  it('refuses a key the API could not use, before sending: empty, blank, control characters, non-ASCII, over 255', async () => {
+    const { fetch, calls } = fakeFetch([answer(201, FOLDER)]);
+    const wolvy = client(fetch);
+    for (const key of ['', ' ', '   ', '\t', 'a\nb', 'a\rb', 'a\u0000b', 'clé-1', 'x'.repeat(256), 42, {}, true]) {
+      await assert.rejects(
+        wolvy.folders.create({ name: 'A' }, { idempotencyKey: key }),
+        (error) => error instanceof TypeError && /1 to 255 printable ASCII/.test(error.message),
+        JSON.stringify(key),
+      );
+    }
+    assert.equal(calls.length, 0);
+    await wolvy.folders.create({ name: 'A' }, { idempotencyKey: 'x'.repeat(255) });
+    await wolvy.folders.create({ name: 'A' }, { idempotencyKey: 'order 1234 ~!' });
+    assert.deepEqual(calls.map((c) => c.headers['idempotency-key']), ['x'.repeat(255), 'order 1234 ~!']);
+  });
+
+  it('a POST whose Idempotency-Key header is blank (set through headers) is not retried after a 5xx', async () => {
+    const { fetch, calls } = fakeFetch([answer(503, apiErrorBody('api_error', 'service_unavailable', 'down')), answer(201, FOLDER)]);
+    await assert.rejects(
+      client(fetch).folders.create({ name: 'A' }, { idempotencyKey: null, headers: { 'idempotency-key': ' ' } }),
+      WolvyServerError,
+    );
+    assert.equal(calls.length, 1);
+  });
+
   it('keeps the same key and body across retries, so the API replays instead of running twice', async () => {
     const { fetch, calls } = fakeFetch([
       new TypeError('fetch failed'),
@@ -250,6 +275,86 @@ describe('minting playback tokens', () => {
     const { fetch, calls } = fakeFetch([answer(202, { object: 'webhook_delivery', id: 1 })]);
     await client(fetch).webhookEndpoints.sendTest(3);
     assert.match(calls[0].headers['idempotency-key'], UUID);
+  });
+});
+
+describe('offline downloads', () => {
+  const token = (dl) => ({ object: 'playback_token', video_id: VIDEO.id, viewer_id: 'user-8813', bound_to_video: true, allow_download: dl, vt: 'p.s' });
+
+  it('createToken() sends allow_download in the body and reads it back', async () => {
+    const { fetch, calls } = fakeFetch([answer(201, token(7)), answer(201, token(true)), answer(201, token(false)), answer(201, token(false))]);
+    const wolvy = client(fetch);
+
+    const days = await wolvy.playback.createToken(VIDEO.id, { viewer_id: 'user-8813', ttl_seconds: 3600, allow_download: 7 });
+    assert.equal(calls[0].method, 'POST');
+    assert.equal(calls[0].url, `https://api.wolvy.net/v1/videos/${VIDEO.id}/playback-tokens`);
+    assert.equal(calls[0].body, '{"viewer_id":"user-8813","ttl_seconds":3600,"allow_download":7}');
+    assert.equal(days.allow_download, 7);
+
+    const all = await wolvy.playback.createToken(VIDEO.id, { viewer_id: 'user-8813', allow_download: true });
+    assert.equal(calls[1].body, '{"viewer_id":"user-8813","allow_download":true}');
+    assert.equal(all.allow_download, true);
+
+    const none = await wolvy.playback.createToken(VIDEO.id, { viewer_id: 'user-8813', allow_download: false });
+    assert.equal(calls[2].body, '{"viewer_id":"user-8813","allow_download":false}');
+    assert.equal(none.allow_download, false);
+
+    await wolvy.playback.createToken(VIDEO.id, { viewer_id: 'user-8813' });
+    assert.equal(calls[3].body, '{"viewer_id":"user-8813"}', 'absent: nothing added');
+  });
+
+  it('viewers.revokeDownloads() sends DELETE /v1/viewers/{viewer_id}/downloads, the id URL-encoded', async () => {
+    const REVOKED = { object: 'downloads_revoked', viewer_id: 'user 8813@x', revoked: 2 };
+    const { fetch, calls } = fakeFetch([answer(200, REVOKED)]);
+    const result = await client(fetch).viewers.revokeDownloads('user 8813@x');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].method, 'DELETE');
+    assert.equal(calls[0].url, 'https://api.wolvy.net/v1/viewers/user%208813%40x/downloads');
+    assert.equal(calls[0].body, undefined);
+    assert.equal(calls[0].headers['content-type'], undefined);
+    assert.equal(calls[0].headers['idempotency-key'], undefined);
+    assert.deepEqual(result, REVOKED);
+  });
+
+  it('revokeDownloads() refuses an id it cannot put in a path, before sending', () => {
+    const { fetch, calls } = fakeFetch([answer(200, {})]);
+    const wolvy = client(fetch);
+    assert.throws(() => wolvy.viewers.revokeDownloads('a/b'), TypeError);
+    assert.throws(() => wolvy.viewers.revokeDownloads('  a/b  '), TypeError);
+    assert.throws(() => wolvy.viewers.revokeDownloads(''), TypeError);
+    assert.throws(() => wolvy.viewers.revokeDownloads(' \t\n'), TypeError);
+    assert.throws(() => wolvy.viewers.revokeDownloads(42), TypeError);
+    assert.equal(calls.length, 0);
+  });
+
+  it('revokeDownloads() trims the id as signing does, so it finds the downloads of the id that was signed', async () => {
+    const { fetch, calls } = fakeFetch([answer(200, { object: 'downloads_revoked', viewer_id: 'user-8813', revoked: 1 })]);
+    const wolvy = client(fetch);
+    for (const id of ['  user-8813\n', '\tuser-8813\r\n', '\u0000user-8813\u000b']) {
+      await wolvy.viewers.revokeDownloads(id);
+    }
+    assert.deepEqual(new Set(calls.map((c) => c.url)), new Set(['https://api.wolvy.net/v1/viewers/user-8813/downloads']));
+    // Only PHP's trim set, as signViewerToken(): a no-break space is part of the id.
+    await wolvy.viewers.revokeDownloads('\u00a0user-8813');
+    assert.equal(calls.at(-1).url, 'https://api.wolvy.net/v1/viewers/%C2%A0user-8813/downloads');
+  });
+
+  it('revokeDownloads(): a 503 service_unavailable is a WolvyServerError', async () => {
+    const { fetch } = fakeFetch([answer(503, apiErrorBody('api_error', 'service_unavailable', 'Offline downloads are not available.'))]);
+    await assert.rejects(client(fetch, { maxRetries: 0 }).viewers.revokeDownloads('user-8813'), (error) => {
+      assert.ok(error instanceof WolvyServerError);
+      assert.equal(error.status, 503);
+      assert.equal(error.message, 'Offline downloads are not available.');
+      return true;
+    });
+  });
+
+  it('player settings carry the offline rules, or null', async () => {
+    const offline = { enabled: true, days: 7, devices: 2, allow_software_drm: false };
+    const { fetch } = fakeFetch([answer(200, { object: 'player_settings', offline }), answer(200, { object: 'player_settings', offline: null })]);
+    const wolvy = client(fetch);
+    assert.deepEqual((await wolvy.account.retrievePlayerSettings()).offline, offline);
+    assert.equal((await wolvy.account.retrievePlayerSettings()).offline, null);
   });
 });
 
@@ -379,6 +484,155 @@ describe('retries', () => {
     await assert.rejects(client(fetch).videos.retrieve(VIDEO.id, { signal: controller.signal }), (e) => e.code === 'request_aborted');
     assert.ok(Date.now() - started < 2000);
     assert.equal(calls.length, 1);
+  });
+});
+
+describe('DELETE retries', () => {
+  // A connection error as Node's fetch (undici) raises it: TypeError('fetch failed') wrapping the
+  // socket error with its code.
+  const netError = (code) => new TypeError('fetch failed', { cause: Object.assign(new Error(`connect ${code}`), { code }) });
+  const deletes = (wolvy) => [
+    ['chapters.delete', () => wolvy.chapters.delete(VIDEO.id, 0)],
+    ['moments.delete', () => wolvy.moments.delete(VIDEO.id, 0)],
+    ['videos.delete', () => wolvy.videos.delete(VIDEO.id)],
+    ['folders.delete', () => wolvy.folders.delete(9)],
+    ['tags.remove', () => wolvy.tags.remove(VIDEO.id, 'math')],
+    ['captions.delete', () => wolvy.captions.delete(VIDEO.id, 'en')],
+    ['webhookEndpoints.delete', () => wolvy.webhookEndpoints.delete(3)],
+    ['viewers.revokeDownloads', () => wolvy.viewers.revokeDownloads('user-8813')],
+  ];
+
+  it('never repeats a DELETE that may have run: after a 5xx, a 408, a reset connection or a timeout', async () => {
+    const steps = [
+      ['503', () => answer(503, apiErrorBody('api_error', 'service_unavailable', 'down'))],
+      ['500', () => answer(500, apiErrorBody('api_error', 'internal_error', 'x'))],
+      ['502 from a proxy', () => answer(502, '<html>Bad gateway</html>')],
+      ['408', () => answer(408, apiErrorBody('invalid_request_error', 'request_timeout', 'slow'))],
+      ['ECONNRESET', () => netError('ECONNRESET')],
+      ['UND_ERR_SOCKET', () => netError('UND_ERR_SOCKET')],
+      ['a bare fetch failure', () => new TypeError('fetch failed')],
+    ];
+    for (const [what, step] of steps) {
+      const { fetch, calls } = fakeFetch([step(), answer(204)]);
+      for (const [name, call] of deletes(client(fetch, { maxRetries: 3 }))) {
+        const before = calls.length;
+        await assert.rejects(call(), `${name} after ${what}`);
+        assert.equal(calls.length - before, 1, `${name} is not sent again after ${what}`);
+        calls.splice(0); // the next call gets the first step again
+      }
+    }
+    const hanging = hangingFetch();
+    await assert.rejects(client(hanging.fetch, { timeout: 20, maxRetries: 2 }).chapters.delete(VIDEO.id, 0), WolvyTimeoutError);
+    assert.equal(hanging.calls.length, 1, 'a timed-out DELETE is not sent again');
+  });
+
+  it('retries a DELETE after a 429 (refused before anything ran)', async () => {
+    for (const [name, call] of deletes(client(fakeFetch([]).fetch))) {
+      const { fetch, calls } = fakeFetch([
+        answer(429, apiErrorBody('rate_limit_error', 'rate_limit_exceeded', 'slow'), { 'Retry-After': '0' }),
+        answer(name === 'viewers.revokeDownloads' ? 200 : 204, name === 'viewers.revokeDownloads' ? { object: 'downloads_revoked', viewer_id: 'user-8813', revoked: 0 } : undefined),
+      ]);
+      const call2 = deletes(client(fetch)).find(([n]) => n === name)[1];
+      await call2();
+      assert.equal(calls.length, 2, name);
+      assert.ok(calls.every((c) => c.method === 'DELETE'));
+    }
+  });
+
+  it('retries a DELETE after a connection error that came before sending: DNS, refused, connect timeout', async () => {
+    const happyEyeballs = new TypeError('fetch failed', {
+      cause: Object.assign(new AggregateError([Object.assign(new Error('a'), { code: 'ECONNREFUSED' }), Object.assign(new Error('b'), { code: 'ECONNREFUSED' })], 'all refused')),
+    });
+    for (const thrown of [netError('ECONNREFUSED'), netError('ENOTFOUND'), netError('EAI_AGAIN'), netError('UND_ERR_CONNECT_TIMEOUT'), happyEyeballs]) {
+      const { fetch, calls } = fakeFetch([thrown, answer(204)]);
+      await client(fetch).chapters.delete(VIDEO.id, 2);
+      assert.equal(calls.length, 2, thrown.cause.code ?? thrown.cause.message);
+    }
+    // One address refused, another reset after connecting: it may have been sent.
+    const mixed = new TypeError('fetch failed', {
+      cause: new AggregateError([Object.assign(new Error('a'), { code: 'ECONNREFUSED' }), Object.assign(new Error('b'), { code: 'ECONNRESET' })], 'mixed'),
+    });
+    const { fetch, calls } = fakeFetch([mixed, answer(204)]);
+    await assert.rejects(client(fetch).chapters.delete(VIDEO.id, 2), WolvyConnectionError);
+    assert.equal(calls.length, 1);
+    // Still bounded by maxRetries.
+    const refused = fakeFetch([netError('ECONNREFUSED')]);
+    await assert.rejects(client(refused.fetch, { maxRetries: 1 }).moments.delete(VIDEO.id, 0), WolvyConnectionError);
+    assert.equal(refused.calls.length, 2);
+  });
+
+  it('a POST without a key is retried after a connection error before sending, too', async () => {
+    const { fetch, calls } = fakeFetch([netError('ECONNREFUSED'), answer(201, FOLDER)]);
+    assert.deepEqual(await client(fetch).folders.create({ name: 'A' }, { idempotencyKey: null }), FOLDER);
+    assert.equal(calls.length, 2);
+  });
+
+  it('GET, PUT and PATCH are still retried after a 5xx and a network error', async () => {
+    for (const call of [
+      (w) => w.videos.retrieve(VIDEO.id),
+      (w) => w.folders.update(9, { name: 'B' }),
+      (w) => w.videos.update(VIDEO.id, { title: 'B' }),
+      (w) => w.tags.replace(VIDEO.id, { tags: [] }),
+    ]) {
+      const { fetch, calls } = fakeFetch([answer(503, apiErrorBody('api_error', 'service_unavailable', 'down')), netError('ECONNRESET'), answer(200, VIDEO)]);
+      await call(client(fetch));
+      assert.equal(calls.length, 3);
+    }
+  });
+
+  describe('a PATCH to a chapter or moment (addressed by position): the DELETE rule', () => {
+    const LIST = { object: 'list', data: [] };
+    const patches = (wolvy) => [
+      ['chapters.update', () => wolvy.chapters.update(VIDEO.id, 1, { title: 'Intro' })],
+      ['moments.update', () => wolvy.moments.update(VIDEO.id, 0, { timestamp: 42 })],
+    ];
+
+    it('is not sent again after a 5xx, a 408, a reset connection or a timeout', async () => {
+      const steps = [
+        ['503', () => answer(503, apiErrorBody('api_error', 'service_unavailable', 'down'))],
+        ['502 from a proxy', () => answer(502, '<html>Bad gateway</html>')],
+        ['408', () => answer(408, apiErrorBody('invalid_request_error', 'request_timeout', 'slow'))],
+        ['ECONNRESET', () => netError('ECONNRESET')],
+        ['a bare fetch failure', () => new TypeError('fetch failed')],
+      ];
+      for (const [what, step] of steps) {
+        for (const name of ['chapters.update', 'moments.update']) {
+          const { fetch, calls } = fakeFetch([step(), answer(200, LIST)]);
+          const call = patches(client(fetch, { maxRetries: 3 })).find(([n]) => n === name)[1];
+          await assert.rejects(call(), `${name} after ${what}`);
+          assert.equal(calls.length, 1, `${name} is not sent again after ${what}`);
+          assert.equal(calls[0].method, 'PATCH');
+        }
+      }
+      const hanging = hangingFetch();
+      await assert.rejects(client(hanging.fetch, { timeout: 20, maxRetries: 2 }).moments.update(VIDEO.id, 0, { label: 'x' }), WolvyTimeoutError);
+      assert.equal(hanging.calls.length, 1, 'a timed-out PATCH to a moment is not sent again');
+    });
+
+    it('is retried after a 429 and after a connection error before sending', async () => {
+      for (const name of ['chapters.update', 'moments.update']) {
+        for (const first of [answer(429, apiErrorBody('rate_limit_error', 'rate_limit_exceeded', 'slow'), { 'Retry-After': '0' }), netError('ECONNREFUSED'), netError('ENOTFOUND')]) {
+          const { fetch, calls } = fakeFetch([first, answer(200, LIST)]);
+          await patches(client(fetch)).find(([n]) => n === name)[1]();
+          assert.equal(calls.length, 2, name);
+          assert.ok(calls.every((c) => c.method === 'PATCH'));
+        }
+      }
+    });
+
+    it('other requests to chapters and moments keep their rules', async () => {
+      // GET lists and POST creates (with their Idempotency-Key) are still retried after a 503.
+      for (const call of [
+        (w) => w.chapters.list(VIDEO.id),
+        (w) => w.moments.list(VIDEO.id),
+        (w) => w.chapters.create(VIDEO.id, { title: 'A', start: 0 }),
+        (w) => w.moments.create(VIDEO.id, { timestamp: 1, label: 'A' }),
+      ]) {
+        const { fetch, calls } = fakeFetch([answer(503, apiErrorBody('api_error', 'service_unavailable', 'down')), answer(200, LIST)]);
+        await call(client(fetch));
+        assert.equal(calls.length, 2);
+      }
+    });
   });
 });
 
@@ -515,5 +769,147 @@ describe('pagination', () => {
     await assert.rejects(async () => {
       for await (const _ of wolvy.videos.list()) void _;
     }, (e) => e.code === 'invalid_cursor');
+  });
+});
+
+describe('request safety', () => {
+  /** The error a call throws or rejects with, or undefined. */
+  const failure = async (call) => {
+    try {
+      await call();
+    } catch (error) {
+      return error;
+    }
+    return undefined;
+  };
+
+  it("refuses '.' and '..' as path segments, before any request (they would reach the parent resource)", async () => {
+    const { fetch, calls } = fakeFetch([answer(204)]);
+    const wolvy = client(fetch);
+    const attempts = [
+      [() => wolvy.tags.remove('v', '..'), 'tag'],
+      [() => wolvy.tags.remove('v', '.'), 'tag'],
+      [() => wolvy.captions.delete('v', '.'), 'languageCode'],
+      [() => wolvy.captions.delete('v', '..'), 'languageCode'],
+      [() => wolvy.sessions.listForVideo('..'), 'videoId'],
+      [() => wolvy.sessions.retrieve('..'), 'sessionId'],
+      [() => wolvy.videos.retrieve('..'), 'id'],
+      [() => wolvy.videos.update('.', { title: 'x' }), 'id'],
+      [() => wolvy.videos.delete('..'), 'id'],
+      [() => wolvy.chapters.delete('..', 0), 'videoId'],
+      [() => wolvy.moments.list('.'), 'videoId'],
+      [() => wolvy.playback.createToken('..', { viewer_id: 'u1' }), 'videoId'],
+      [() => wolvy.analytics.video('..'), 'videoId'],
+      [() => wolvy.viewers.retrieve('..'), 'viewerId'],
+      [() => wolvy.viewers.revokeDownloads('.'), 'viewerId'],
+    ];
+    for (const [call, name] of attempts) {
+      const error = await failure(call);
+      assert.ok(error instanceof TypeError, `${call} should throw a TypeError`);
+      assert.match(error.message, new RegExp(`^Wolvy: '${name}' cannot be '\\.{1,2}'\\.$`));
+    }
+    assert.equal(calls.length, 0, 'nothing was sent');
+    // Dots inside a value are an ordinary id.
+    await wolvy.tags.remove('v', '...');
+    await wolvy.tags.remove('v', 'v1.2');
+    assert.deepEqual(
+      calls.map((c) => c.url),
+      ['https://api.wolvy.net/v1/videos/v/tags/...', 'https://api.wolvy.net/v1/videos/v/tags/v1.2'],
+    );
+  });
+
+  it('refuses an API key with control characters, without repeating the key', () => {
+    const secret = 'wv_live_SECRETabcdefghijklmnopqrstu';
+    for (const apiKey of [`${secret}\r\nX-Injected: 1`, `${secret}\nmore`, `wv_live_a\0b${secret}`, `${secret} x`, `${secret}\tx`, `${secret}é`]) {
+      assert.throws(
+        () => new Wolvy({ apiKey, fetch: async () => answer(200, {}) }),
+        (error) => {
+          assert.ok(error instanceof TypeError);
+          assert.match(error.message, /characters an API key never has/);
+          assert.ok(!error.message.includes('SECRET'), 'the message must not quote the key');
+          return true;
+        },
+      );
+    }
+    // Spaces and a line break at either end (a pasted key, an .env file) are still trimmed.
+    assert.ok(new Wolvy({ apiKey: ` ${TEST_KEY}\n`, fetch: async () => answer(200, {}) }));
+  });
+
+  it('never puts the key in a connection error, even when fetch quotes it', async () => {
+    const inner = new TypeError(`Headers.append: "Bearer ${TEST_KEY}" is an invalid header value.`);
+    const outer = new TypeError('fetch failed', { cause: inner });
+    for (const thrown of [inner, outer]) {
+      const { fetch } = fakeFetch([thrown]);
+      const error = await failure(() => client(fetch, { maxRetries: 0 }).videos.retrieve(VIDEO.id));
+      assert.ok(error instanceof WolvyConnectionError);
+      assert.equal(error.code, 'connection_error');
+      assert.ok(!error.message.includes(TEST_KEY), error.message);
+      assert.match(error.message, /\[redacted\]/);
+      const chain = [];
+      for (let e = error.cause; e; e = e.cause) chain.push(`${e.message}\n${e.stack}`);
+      assert.ok(!chain.join('\n').includes(TEST_KEY), 'no wrapped error carries the key either');
+    }
+    // The key in a property of a custom fetch's error, not in its message or stack.
+    const deepScan = (value, seen = new Set()) => {
+      if (typeof value === 'string') return value.includes(TEST_KEY);
+      if (value === null || typeof value !== 'object' || seen.has(value)) return false;
+      seen.add(value);
+      return Object.getOwnPropertyNames(value).some((name) => deepScan(value[name], seen));
+    };
+    const withRequest = Object.assign(new TypeError('fetch failed'), {
+      request: { method: 'GET', headers: { authorization: `Bearer ${TEST_KEY}` } },
+    });
+    const nested = new TypeError('fetch failed', {
+      cause: Object.assign(new Error('socket hang up'), { code: 'ECONNRESET', config: { headers: [['Authorization', `Bearer ${TEST_KEY}`]] } }),
+    });
+    const inMap = Object.assign(new TypeError('fetch failed'), { headers: new Map([['authorization', `Bearer ${TEST_KEY}`]]) });
+    for (const thrown of [withRequest, nested, inMap]) {
+      const { fetch } = fakeFetch([thrown]);
+      const error = await failure(() => client(fetch, { maxRetries: 0 }).videos.retrieve(VIDEO.id));
+      assert.ok(error instanceof WolvyConnectionError);
+      assert.notEqual(error.cause, thrown, 'the original error is not kept');
+      assert.ok(!deepScan(error), 'no property of the error or its cause carries the key');
+      assert.match(error.cause.message, /fetch failed/);
+    }
+    // The same for a timeout whose abort error carries the key.
+    const leakyAbort = (url, init) =>
+      new Promise((_, reject) => {
+        init.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError', init: { headers: init.headers } })));
+      });
+    const timedOut = await failure(() => client(fakeFetch([leakyAbort]).fetch, { maxRetries: 0, timeout: 10 }).videos.retrieve(VIDEO.id));
+    assert.ok(timedOut instanceof WolvyTimeoutError);
+    assert.ok(!deepScan(timedOut), 'no property of the timeout error carries the key');
+    // An ordinary failure keeps its original cause.
+    const plain = new TypeError('fetch failed');
+    const { fetch } = fakeFetch([plain]);
+    const error = await failure(() => client(fetch, { maxRetries: 0 }).videos.retrieve(VIDEO.id));
+    assert.equal(error.cause, plain);
+  });
+
+  it('requires https:// for the base URL, except on this machine', () => {
+    const make = (baseUrl) => client(async () => answer(200, {}), { baseUrl });
+    for (const baseUrl of ['http://api.wolvy.net/v1', 'http://10.0.0.5/v1', 'http://localhost.example.com/v1', 'ftp://api.wolvy.net/v1', 'ws://localhost/v1']) {
+      assert.throws(() => make(baseUrl), (error) => error instanceof TypeError && /must start with https:\/\//.test(error.message), baseUrl);
+    }
+    for (const baseUrl of ['https://api.wolvy.net/v1', 'http://localhost:8231/v1', 'http://127.0.0.1:9/v1', 'http://[::1]:8231/v1']) {
+      assert.ok(make(baseUrl), baseUrl);
+    }
+  });
+
+  it('does not follow redirects: the key, body and Idempotency-Key never go to another address', async () => {
+    const seen = [];
+    const { fetch, calls } = fakeFetch([
+      (url, init) => {
+        seen.push(init.redirect);
+        return answer(307, undefined, { Location: 'https://elsewhere.example/v1/folders' });
+      },
+    ]);
+    const error = await failure(() => client(fetch).folders.create({ name: 'A' }));
+    assert.deepEqual(seen, ['manual'], 'fetch is told not to follow');
+    assert.equal(calls.length, 1, 'a redirect is neither followed nor retried');
+    assert.ok(error instanceof WolvyAPIError);
+    assert.equal(error.status, 307);
+    assert.equal(error.code, 'unexpected_response');
+    assert.match(error.message, /does not follow redirects/);
   });
 });
