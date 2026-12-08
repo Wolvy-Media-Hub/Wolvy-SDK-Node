@@ -64,6 +64,12 @@ describe('verifyWebhook', () => {
     assert.throws(() => verifyWebhook(BODY, HEADER, SECRET, -1, NOW), RangeError);
   });
 
+  it('tolerance 0 skips the time check (re-verifying a stored delivery), never the signature', () => {
+    assert.ok(verifyWebhook(BODY, HEADER, SECRET, 0, { now: T + 10 ** 7 }));
+    assert.ok(verifyWebhook(BODY, HEADER, SECRET, 0, { now: T - 10 ** 7 }));
+    rejects(() => verifyWebhook(BODY, HEADER, `${SECRET}x`, 0, { now: T + 10 ** 7 }), 'signature_mismatch');
+  });
+
   it('uses the real clock by default, so the 2026 vector is stale today or later', () => {
     const t = Math.floor(Date.now() / 1000);
     assert.ok(verifyWebhook(BODY, `t=${t},v1=${sign(BODY, t)}`, SECRET));

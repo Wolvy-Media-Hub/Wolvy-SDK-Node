@@ -16,7 +16,8 @@ export interface VerifyWebhookOptions {
  * Verify a webhook delivery and return its event.
  *
  * Checks `v1 = hex(HMAC-SHA256(secret, t + "." + rawBody))` in constant time, then that `t`
- * is within `tolerance` seconds of now (default 300; pass Infinity to skip). Throws
+ * is within `tolerance` seconds of now (default 300; 0 or Infinity skips the time check, to
+ * re-verify a stored delivery). Throws
  * WolvySignatureVerificationError otherwise: answer such a delivery with 400 and ignore it.
  *
  * `rawBody` must be the exact bytes received (a string or Buffer), read before any JSON
@@ -35,7 +36,7 @@ export function verifyWebhook(
     throw new TypeError('verifyWebhook: secret must be the endpoint signing secret (whsec_…).');
   }
   if (typeof tolerance !== 'number' || Number.isNaN(tolerance) || tolerance < 0) {
-    throw new RangeError('verifyWebhook: tolerance must be a number of seconds, 0 or more (Infinity skips the check).');
+    throw new RangeError('verifyWebhook: tolerance must be a number of seconds, 0 or more (0 or Infinity skips the check).');
   }
 
   const header = Array.isArray(signatureHeader) ? signatureHeader.join(',') : signatureHeader;
@@ -70,7 +71,7 @@ export function verifyWebhook(
   }
 
   const now = options.now ?? Math.floor(Date.now() / 1000);
-  if (Math.abs(now - Number(timestamp)) > tolerance) {
+  if (tolerance > 0 && Math.abs(now - Number(timestamp)) > tolerance) {
     throw fail(
       'timestamp_outside_tolerance',
       `The delivery was signed at ${timestamp}, more than ${tolerance} seconds from now (${now}): possibly a replay.`,

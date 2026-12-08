@@ -38,8 +38,17 @@ describe('embedUrl', () => {
     for (const vt of [undefined, null, '']) assert.equal(embedUrl(VIDEO, 42, vt), `https://embed.wolvy.stream/${VIDEO}/NDI=`);
   });
 
-  it('URL-encodes the video id and the token', () => {
-    assert.equal(embedUrl('a b/c', 42, 'x+y=z'), 'https://embed.wolvy.stream/a%20b%2Fc/NDI=?vt=x%2By%3Dz');
+  it('URL-encodes the token', () => {
+    assert.equal(embedUrl(VIDEO, 42, 'x+y=z'), `https://embed.wolvy.stream/${VIDEO}/NDI=?vt=x%2By%3Dz`);
+  });
+
+  it('refuses a video id the player would not take (1-64 letters, digits, "-" or "_"), as the PHP SDK does', () => {
+    for (const id of ['a b', 'a/b', '../x', '..', '.', 'a.b', 'a?b', 'a#b', 'a%2Fb', 'vid\n', 'é', 'x'.repeat(65)]) {
+      assert.throws(() => embedUrl(id, 42), RangeError, JSON.stringify(id));
+    }
+    for (const id of ['v', 'A-z_0', 'x'.repeat(64)]) {
+      assert.equal(embedUrl(id, 42), `https://embed.wolvy.stream/${id}/NDI=`);
+    }
   });
 
   it('refuses ids that would build a wrong URL', () => {

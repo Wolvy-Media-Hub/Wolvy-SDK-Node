@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
-import { signViewerToken, viewerTokenVideo, VIEWER_TOKEN_MAX_TTL, VIEWER_TOKEN_MIN_TTL } from '@wolvy/node';
+import {
+  signViewerToken,
+  viewerTokenVideo,
+  VIEWER_TOKEN_MAX_DOWNLOAD_DAYS,
+  VIEWER_TOKEN_MAX_TTL,
+  VIEWER_TOKEN_MIN_TTL,
+} from '@wolvy/node';
 
 // The published vector of docs.wolvy.net/viewer-tokens/#test-vectors.
 const DOCS = {
@@ -17,7 +23,7 @@ const DOCS = {
 const UNBOUND = 'eyJ2aWQiOiJ1c2VyLTg4MTMiLCJleHAiOjE3OTAwMDAwMDB9.XBNWyMiuLw0y7WlQkzO5s2N-eI8Ltxhs4N0uvDHM4ZM';
 const V = { video: 'vidA1' };
 
-// Made by Wolvy-APIs' own Validate::string + Wire\ViewerToken::mint with time() pinned
+// Made by the API's own input check and token minting code with time() pinned
 // (test/fixtures/viewer-token-vectors.php); covers PHP json_encode's escaping and trim.
 const PHP_VECTORS = JSON.parse(readFileSync(new URL('../fixtures/viewer-token-vectors.json', import.meta.url), 'utf8'));
 
@@ -35,11 +41,12 @@ describe('signViewerToken', () => {
     assert.equal(vt, DOCS.vt);
   });
 
-  it('matches the API for every PHP-made vector (escaping, unicode, trimming)', () => {
+  it('matches the API for every PHP-made vector (escaping, unicode, trimming, the dl claim)', () => {
     assert.ok(PHP_VECTORS.length >= 10);
+    assert.ok(PHP_VECTORS.filter((v) => v.dl !== undefined).length >= 4);
     for (const v of PHP_VECTORS) {
-      const vt = signViewerToken(v.viewer_id, v.ttl, v.secret, { now: v.now, video: v.video });
-      assert.equal(vt, v.vt, `viewer id ${JSON.stringify(v.viewer_id)}`);
+      const vt = signViewerToken(v.viewer_id, v.ttl, v.secret, { now: v.now, video: v.video, allowDownload: v.dl });
+      assert.equal(vt, v.vt, `viewer id ${JSON.stringify(v.viewer_id)}, dl ${v.dl}`);
     }
   });
 
@@ -120,5 +127,51 @@ describe('the video is required (since 2.0.0)', () => {
     assert.equal(viewerTokenVideo(UNBOUND), null);
     assert.equal(viewerTokenVideo('not a token'), null);
     assert.equal(viewerTokenVideo('a.b'), null);
+  });
+});
+
+// The docs vector with the dl claim, made by the API's own token minting code with time()
+// pinned (also in the PHP-made vectors above, and in the PHP SDK's tests).
+const DL = {
+  true: 'eyJ2aWQiOiJ1c2VyLTg4MTMiLCJleHAiOjE3OTAwMDAwMDAsInZpZGVvIjoiYTFiMmMzZDRlNWY2MDcxODI5M2EiLCJkbCI6dHJ1ZX0.u_fHEUHBLaao-hAXMWoqJNItrk7dqMr8UiAwNZoUbGA',
+  7: 'eyJ2aWQiOiJ1c2VyLTg4MTMiLCJleHAiOjE3OTAwMDAwMDAsInZpZGVvIjoiYTFiMmMzZDRlNWY2MDcxODI5M2EiLCJkbCI6N30.o9a6rodHcwvcGRtAYnSGZSS-m82Va9-y50YTKQ0Flzs',
+};
+
+describe('offline downloads: allowDownload (since 2.1.0)', () => {
+  const sign = (allowDownload) =>
+    signViewerToken(DOCS.viewerId, 3600, DOCS.secret, { now: DOCS.exp - 3600, video: DOCS.video, allowDownload });
+
+  it('true: "dl":true after the video, byte-identical to the API for a fixed exp', () => {
+    assert.equal(sign(true), DL.true);
+    assert.equal(Buffer.from(DL.true.split('.')[0], 'base64url').toString(), '{"vid":"user-8813","exp":1790000000,"video":"a1b2c3d4e5f60718293a","dl":true}');
+  });
+
+  it('days: "dl":<days> as a JSON number, byte-identical to the API for a fixed exp', () => {
+    assert.equal(sign(7), DL[7]);
+    assert.equal(Buffer.from(DL[7].split('.')[0], 'base64url').toString(), '{"vid":"user-8813","exp":1790000000,"video":"a1b2c3d4e5f60718293a","dl":7}');
+    assert.deepEqual(decode(sign(1)).dl, 1);
+    assert.deepEqual(decode(sign(30)).dl, 30);
+    assert.equal(VIEWER_TOKEN_MAX_DOWNLOAD_DAYS, 30);
+  });
+
+  it('keeps the claim order of the PHP minter: vid, exp, video, dl', () => {
+    assert.deepEqual(Object.keys(decode(sign(true))), ['vid', 'exp', 'video', 'dl']);
+    assert.deepEqual(Object.keys(decode(sign(14))), ['vid', 'exp', 'video', 'dl']);
+  });
+
+  it('absent, undefined, null or false: no claim, the docs vector unchanged', () => {
+    assert.equal(signViewerToken(DOCS.viewerId, 3600, DOCS.secret, { now: DOCS.exp - 3600, video: DOCS.video }), DOCS.vt);
+    assert.equal(sign(undefined), DOCS.vt);
+    assert.equal(sign(null), DOCS.vt);
+    assert.equal(sign(false), DOCS.vt);
+  });
+
+  it('throws for anything else, as the API does', () => {
+    for (const bad of [0, 31, -1, 7.5, Number.NaN, Infinity]) {
+      assert.throws(() => sign(bad), RangeError, `allowDownload ${bad}`);
+    }
+    for (const bad of ['7', 'true', [7], {}, 7n]) {
+      assert.throws(() => sign(bad), TypeError, `allowDownload ${typeof bad} ${String(bad)}`);
+    }
   });
 });
