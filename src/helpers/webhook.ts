@@ -8,7 +8,7 @@ export const WEBHOOK_SIGNATURE_HEADER = 'wolvy-signature';
 export const WEBHOOK_TOLERANCE_SECONDS = 300;
 
 export interface VerifyWebhookOptions {
-  /** Your clock, as Unix seconds. Default: now. For tests and test vectors. */
+  /** Your clock, as whole Unix seconds (0 or more). Default: now. For tests and test vectors. */
   now?: number;
 }
 
@@ -17,7 +17,8 @@ export interface VerifyWebhookOptions {
  *
  * Checks `v1 = hex(HMAC-SHA256(secret, t + "." + rawBody))` in constant time, then that `t`
  * is within `tolerance` seconds of now (default 300; 0 or Infinity skips the time check, to
- * re-verify a stored delivery). Throws
+ * re-verify a stored delivery), then that the body is a Wolvy event (an object with an `id` and
+ * a string `type`). The header's first `t` counts, and it must be 1 to 12 digits. Throws
  * WolvySignatureVerificationError otherwise: answer such a delivery with 400 and ignore it.
  *
  * `rawBody` must be the exact bytes received (a string or Buffer), read before any JSON
@@ -38,6 +39,10 @@ export function verifyWebhook(
   if (typeof tolerance !== 'number' || Number.isNaN(tolerance) || tolerance < 0) {
     throw new RangeError('verifyWebhook: tolerance must be a number of seconds, 0 or more (0 or Infinity skips the check).');
   }
+  const now = options.now ?? Math.floor(Date.now() / 1000);
+  if (typeof now !== 'number' || !Number.isSafeInteger(now) || now < 0) {
+    throw new TypeError('verifyWebhook: options.now must be whole Unix seconds, 0 or more.');
+  }
 
   const header = Array.isArray(signatureHeader) ? signatureHeader.join(',') : signatureHeader;
   if (typeof header !== 'string' || header.trim() === '') {
@@ -54,7 +59,7 @@ export function verifyWebhook(
     if (key === 't' && timestamp === null) timestamp = value;
     if (key === 'v1') signatures.push(value.toLowerCase());
   }
-  if (timestamp === null || !/^\d{1,15}$/.test(timestamp) || signatures.length === 0) {
+  if (timestamp === null || !/^\d{1,12}$/.test(timestamp) || signatures.length === 0) {
     throw fail('invalid_signature_header', 'The Wolvy-Signature header is not in the form t=<unix seconds>,v1=<hex>.');
   }
 
@@ -70,7 +75,6 @@ export function verifyWebhook(
     );
   }
 
-  const now = options.now ?? Math.floor(Date.now() / 1000);
   if (tolerance > 0 && Math.abs(now - Number(timestamp)) > tolerance) {
     throw fail(
       'timestamp_outside_tolerance',
@@ -84,7 +88,14 @@ export function verifyWebhook(
   } catch (cause) {
     throw fail('invalid_payload', 'The signature is valid but the body is not JSON.', cause);
   }
-  if (typeof event !== 'object' || event === null || typeof (event as { type?: unknown }).type !== 'string') {
+  if (
+    typeof event !== 'object' ||
+    event === null ||
+    Array.isArray(event) ||
+    (event as { id?: unknown }).id === undefined ||
+    (event as { id?: unknown }).id === null ||
+    typeof (event as { type?: unknown }).type !== 'string'
+  ) {
     throw fail('invalid_payload', 'The signature is valid but the body is not a Wolvy event.');
   }
   return event as WolvyWebhookEvent;
