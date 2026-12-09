@@ -48,8 +48,9 @@ async function runWorker(cmd) {
   return run(cmd, [], { env, timeout: 60_000 });
 }
 
-async function sql(statement) {
-  await run(IT.sqlCmd, [statement], { timeout: 30_000 });
+/** One named change to the local copy's data, made by WOLVY_IT_DB_CMD (see env.mjs). */
+async function dbStep(step, ...args) {
+  await run(IT.dbCmd, [step, ...args.map(String)], { timeout: 30_000 });
 }
 
 describe('webhook deliveries (local copy)', { skip: SKIP_WEBHOOKS }, () => {
@@ -112,13 +113,10 @@ describe('webhook deliveries (local copy)', { skip: SKIP_WEBHOOKS }, () => {
     });
     const usage = await wolvy.usage.retrieve();
     try {
-      // What the origin would write: a security event of this account, and storage at 85 %.
-      await sql(
-        `INSERT INTO security_events (event_type, severity, user_id, video_id, viewer_id, viewer_verified, source, ip, country)
-         VALUES ('drm_device_revoked', 'critical', ${IT.accountId}, 'a1b2c3d4e5f60718293a', 'user-8813', 1, 'web', '203.0.113.24', 'EG')`,
-      );
+      // A security event of this account, as the player records one, and storage at 85 %.
+      await dbStep('security-event', IT.accountId);
       const available = Math.floor(usage.storage.limit_bytes * 0.15);
-      await sql(`UPDATE user_plans SET available_storage = ${available} WHERE user_id = ${IT.accountId} AND is_active = 1`);
+      await dbStep('storage-available', IT.accountId, available);
 
       const before = received.length;
       await runWorker(IT.pollerCmd);
@@ -148,10 +146,9 @@ describe('webhook deliveries (local copy)', { skip: SKIP_WEBHOOKS }, () => {
       assert.equal(data.used_percent, 85);
       assert.equal(typeof data.period.start, 'string');
     } finally {
-      await sql(`UPDATE user_plans SET available_storage = ${usage.storage.available_bytes} WHERE user_id = ${IT.accountId} AND is_active = 1`);
-      // The poller remembers a threshold it announced for the whole billing period; forget it so the
-      // suite can run again.
-      await sql(`DELETE FROM api_event_cursors WHERE source LIKE 'usage:${IT.accountId}:%'`);
+      await dbStep('storage-available', IT.accountId, usage.storage.available_bytes);
+      // A threshold is announced once per period; forget it so the suite can run again.
+      await dbStep('forget-usage-thresholds', IT.accountId);
       await wolvy.webhookEndpoints.delete(endpoint.id);
     }
   });
