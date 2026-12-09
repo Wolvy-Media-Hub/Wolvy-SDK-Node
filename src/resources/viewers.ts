@@ -60,7 +60,8 @@ export class Viewers extends APIResource {
    * next goes online; a phone that stays offline plays until its licence ends. The id is trimmed
    * as signing trims it, so the id you signed `allowDownload` tokens with finds them. A viewer id
    * containing "/" can be signed but cannot be used in a path, so its downloads cannot be revoked
-   * through the API and it is refused here: give download tokens viewer ids without "/". Retried
+   * through the API and it is refused here: give download tokens viewer ids without "/". An id
+   * of "." or ".." is refused too (signViewerToken() refuses it with allowDownload). Retried
    * only after a 429, never after a lost answer. Scope playback:sign.
    */
   revokeDownloads(viewerId: string, options?: RequestOptions): Promise<DownloadsRevoked> {
@@ -68,6 +69,11 @@ export class Viewers extends APIResource {
     if (typeof id === 'string' && id.includes('/')) {
       throw new TypeError(
         "Wolvy: a viewer id containing '/' cannot be used in a path, so its downloads cannot be revoked through the API.",
+      );
+    }
+    if (id === '.' || id === '..') {
+      throw new TypeError(
+        `Wolvy: a viewer id of '${id}' cannot be used in a path, so its downloads cannot be revoked through the API.`,
       );
     }
     return this._request('DELETE', `/viewers/${seg(id, 'viewerId')}/downloads`, { options });

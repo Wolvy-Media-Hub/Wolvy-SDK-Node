@@ -367,6 +367,9 @@ describe('offline downloads', () => {
     assert.throws(() => wolvy.viewers.revokeDownloads(''), TypeError);
     assert.throws(() => wolvy.viewers.revokeDownloads(' \t\n'), TypeError);
     assert.throws(() => wolvy.viewers.revokeDownloads(42), TypeError);
+    for (const id of ['.', '..', ' .. ', '\t.\n']) {
+      assert.throws(() => wolvy.viewers.revokeDownloads(id), /viewer id of '\.{1,2}' cannot be used in a path/, JSON.stringify(id));
+    }
     assert.equal(calls.length, 0);
   });
 
@@ -844,7 +847,7 @@ describe('request safety', () => {
       [() => wolvy.playback.createToken('..', { viewer_id: 'u1' }), 'videoId'],
       [() => wolvy.analytics.video('..'), 'videoId'],
       [() => wolvy.viewers.retrieve('..'), 'viewerId'],
-      [() => wolvy.viewers.revokeDownloads('.'), 'viewerId'],
+      // viewers.revokeDownloads() says why in its own words: see 'offline downloads'.
     ];
     for (const [call, name] of attempts) {
       const error = await failure(call);

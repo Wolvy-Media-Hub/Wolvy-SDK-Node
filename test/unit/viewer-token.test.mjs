@@ -174,4 +174,14 @@ describe('offline downloads: allowDownload (since 2.1.0)', () => {
       assert.throws(() => sign(bad), TypeError, `allowDownload ${typeof bad} ${String(bad)}`);
     }
   });
+
+  it('refuses a viewer id of "." or ".." with a download (its downloads could not be revoked), allows it without', () => {
+    const opts = (allowDownload) => ({ now: DOCS.exp - 3600, video: DOCS.video, allowDownload });
+    for (const id of ['.', '..', ' .. ', '\t.\n']) {
+      assert.throws(() => signViewerToken(id, 3600, DOCS.secret, opts(true)), /viewer id of '\.{1,2}' cannot be used with allowDownload/);
+      assert.throws(() => signViewerToken(id, 3600, DOCS.secret, opts(7)), RangeError);
+      assert.ok(signViewerToken(id, 3600, DOCS.secret, opts(false)));
+    }
+    assert.ok(signViewerToken('...', 3600, DOCS.secret, opts(true)), 'three dots are an ordinary path segment');
+  });
 });
