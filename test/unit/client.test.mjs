@@ -158,6 +158,31 @@ describe('requests', () => {
     assert.equal(calls[0].headers['x-team'], 'a');
     assert.equal(calls[0].headers['x-trace'], 'b');
   });
+
+  it('a header given in another letter case replaces the SDK\'s, never sent beside it', async () => {
+    const { fetch, calls } = fakeFetch([answer(201, VIDEO)]);
+    const wolvy = client(fetch, { defaultHeaders: { accept: 'application/json; v=1', 'x-team': 'a' } });
+    await wolvy.videos.create(
+      { url: 'https://cdn.example.com/a.mp4' },
+      { headers: { 'idempotency-key': 'order-42', 'content-type': 'application/json; charset=utf-8', 'X-TEAM': 'b' } },
+    );
+    const sent = calls[0].headers;
+    assert.equal(sent['idempotency-key'], 'order-42');
+    assert.equal(sent['content-type'], 'application/json; charset=utf-8');
+    assert.equal(sent.accept, 'application/json; v=1');
+    assert.equal(sent['x-team'], 'b');
+    assert.equal(sent.authorization, `Bearer ${TEST_KEY}`);
+    // A default header cannot add a second Authorization either.
+    const other = fakeFetch([answer(200, VIDEO)]);
+    await client(other.fetch, { defaultHeaders: { authorization: 'Bearer someone-else' } }).videos.retrieve(VIDEO.id);
+    assert.equal(other.calls[0].headers.authorization, `Bearer ${TEST_KEY}`);
+  });
+
+  it('a per-call idempotency-key header in lower case is the one key, kept across retries', async () => {
+    const { fetch, calls } = fakeFetch([answer(503, apiErrorBody('api_error', 'service_unavailable', 'down')), answer(201, VIDEO)]);
+    await client(fetch).videos.create({ url: 'https://cdn.example.com/a.mp4' }, { headers: { 'idempotency-key': 'order-42' } });
+    assert.deepEqual(calls.map((c) => c.headers['idempotency-key']), ['order-42', 'order-42']);
+  });
 });
 
 describe('idempotency keys', () => {
