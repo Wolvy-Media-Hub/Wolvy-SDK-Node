@@ -2,6 +2,19 @@
 
 All notable changes to `@wolvy/node` are listed here. The package follows [Semantic Versioning](https://semver.org/): no breaking change without a new major version.
 
+## [2.1.1] - 2026-12-09
+
+### Fixed
+- `wolvy.health.check()` returns the API's `degraded` answer (`status: 'degraded'`, `database: 'unreachable'`, sent with HTTP 503) instead of retrying it and throwing a `WolvyAPIError`. A 5xx without that answer is retried and thrown as before.
+- A header given in a call's `headers` (or in `defaultHeaders`) replaces the SDK's header of the same name in any letter case. `{ 'idempotency-key': 'k1' }` used to be sent beside the SDK's own `Idempotency-Key`, the two joined into one value with a comma.
+
+### Security
+- `signViewerToken()` with `allowDownload` refuses a viewer id of `.` or `..` with a `RangeError`, and `wolvy.viewers.revokeDownloads()` refuses it with a `TypeError` that says why. Such an id cannot be put in a URL path, so the downloads of that viewer could never be revoked. Tokens that only stream are unchanged.
+- `verifyWebhook()`: `options.now` must be whole Unix seconds, 0 or more; anything else throws a `TypeError`. `NaN` used to skip the time check. The rest now matches the PHP SDK: the header's timestamp is 1 to 12 digits (it was up to 15), and the event must be a JSON object with an `id` and a string `type`.
+
+### Changed
+- The README names the dashboard page where API keys are created as Settings → API keys.
+
 ## [2.1.0] - 2026-12-09
 
 Offline downloads: viewers can download a video and watch it offline in your own apps built on the Wolvy mobile SDKs 1.0.0 or later. The account turns it on under Settings → Offline. Nothing changes for a token that does not allow a download.
