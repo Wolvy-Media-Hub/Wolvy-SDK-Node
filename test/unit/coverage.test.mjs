@@ -1,13 +1,13 @@
 // One SDK method per Developer API endpoint: every endpoint of the docs' api.js (snapshot in
-// test/fixtures/api-endpoints.json), and every live route the docs do not list yet
+// test/fixtures/api-endpoints.json), and every route the API serves that the docs do not list
 // (NOT_IN_DOCS_YET), is called through the SDK against a fake fetch, and the method, path and
-// success status are checked. When the docs repository sits beside this one (or WOLVY_DOCS_DIR
-// points at it), the snapshot is also compared with the live api.js.
+// success status are checked. When WOLVY_DOCS_DIR points at a checkout of the docs source, the
+// snapshot is also compared with its current api.js.
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { WEBHOOK_EVENT_TYPES, Wolvy } from '@wolvy/node';
 import { answer, fakeFetch, TEST_KEY } from '../helpers.mjs';
 
@@ -113,10 +113,10 @@ describe('endpoint coverage', () => {
     assert.deepEqual([...WEBHOOK_EVENT_TYPES], SNAPSHOT.webhook_events.filter((e) => e !== 'webhook.test'));
   });
 
-  const here = dirname(fileURLToPath(import.meta.url));
-  const docs = process.env.WOLVY_DOCS_DIR ?? join(here, '..', '..', '..', 'Wolvy-Docs-UI');
-  const apiJs = join(docs, 'src', 'data', 'api.js');
-  it('the snapshot still matches the API reference', { skip: existsSync(apiJs) ? false : 'the docs source was not found (set WOLVY_DOCS_DIR)' }, async () => {
+  const docs = process.env.WOLVY_DOCS_DIR;
+  const apiJs = docs ? join(docs, 'src', 'data', 'api.js') : '';
+  const skip = !docs ? 'WOLVY_DOCS_DIR is not set' : existsSync(apiJs) ? false : `no src/data/api.js in WOLVY_DOCS_DIR (${docs})`;
+  it('the snapshot still matches the API reference', { skip }, async () => {
     const { ENDPOINTS } = await import(pathToFileURL(apiJs).href);
     const { EVENTS } = await import(pathToFileURL(join(docs, 'src', 'data', 'webhooks.js')).href);
     assert.deepEqual(

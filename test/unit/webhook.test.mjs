@@ -101,6 +101,24 @@ describe('verifyWebhook', () => {
   it('refuses a correctly signed body that is not a Wolvy event', () => {
     rejects(() => verifyWebhook('not json', `t=${T},v1=${sign('not json', T)}`, SECRET, 300, NOW), 'invalid_payload');
     rejects(() => verifyWebhook('[1]', `t=${T},v1=${sign('[1]', T)}`, SECRET, 300, NOW), 'invalid_payload');
+    for (const body of ['{"type":"video.ready"}', '{"id":null,"type":"video.ready"}', '{"id":"evt_1","type":7}']) {
+      rejects(() => verifyWebhook(body, `t=${T},v1=${sign(body, T)}`, SECRET, 300, NOW), 'invalid_payload');
+    }
+  });
+
+  it('options.now must be whole Unix seconds: NaN or another value never skips the time check', () => {
+    for (const now of [Number.NaN, Infinity, -1, 1790000100.5, '1790000100']) {
+      assert.throws(() => verifyWebhook(BODY, HEADER, SECRET, 300, { now }), TypeError, String(now));
+    }
+    rejects(() => verifyWebhook(BODY, HEADER, SECRET, 300, { now: T + 301 }), 'timestamp_outside_tolerance');
+  });
+
+  it('the first t= in the header counts, and it is 1 to 12 digits', () => {
+    rejects(() => verifyWebhook(BODY, `t=1,t=${T},v1=${V1}`, SECRET, 300, NOW), 'signature_mismatch');
+    rejects(() => verifyWebhook(BODY, `t=abc,t=${T},v1=${V1}`, SECRET, 300, NOW), 'invalid_signature_header');
+    assert.ok(verifyWebhook(BODY, `t=${T},t=1,v1=${V1}`, SECRET, 300, NOW));
+    const long = '1'.repeat(13);
+    rejects(() => verifyWebhook(BODY, `t=${long},v1=${sign(BODY, long)}`, SECRET, 0, NOW), 'invalid_signature_header');
   });
 
   it('verifies the exact bytes, including escaped slashes and unicode as PHP sends them', () => {

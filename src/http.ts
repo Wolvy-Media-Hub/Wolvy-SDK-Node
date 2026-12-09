@@ -79,6 +79,11 @@ export interface ApiRequest {
    * still retried after network errors, timeouts and 5xx, since running it twice is harmless.
    */
   safeToRepeat?: boolean;
+  /**
+   * A non-2xx answer that is the result, not an error (GET /health answers "degraded" with HTTP
+   * 503): returned as it is, never retried or thrown.
+   */
+  accept?: (answer: RawAnswer) => boolean;
 }
 
 export interface RawAnswer {
@@ -172,16 +177,15 @@ export class HttpClient {
     const timeout = nonNegative(options.timeout, this.timeout, 'timeout');
     const maxRetries = nonNegativeInt(options.maxRetries, this.maxRetries, 'maxRetries');
 
-    const headers: Record<string, string> = {
-      Accept: 'application/json',
-      'User-Agent': userAgent(),
-      ...this.#defaultHeaders,
-      Authorization: `Bearer ${this.#apiKey}`,
-    };
+    // Header names are case-insensitive: each one is set once, whatever the letter case it is
+    // given in (fetch would otherwise send both values joined with a comma).
+    const headers: Record<string, string> = { Accept: 'application/json', 'User-Agent': userAgent() };
+    mergeHeaders(headers, this.#defaultHeaders);
+    setHeader(headers, 'Authorization', `Bearer ${this.#apiKey}`);
     let body: string | undefined;
     if (req.body !== undefined) {
       body = JSON.stringify(req.body);
-      headers['Content-Type'] = 'application/json';
+      setHeader(headers, 'Content-Type', 'application/json');
     }
     if (req.method === 'POST') {
       // One key per call, reused by every retry of it: a retry after a lost answer is replayed
@@ -193,9 +197,9 @@ export class HttpClient {
           : req.safeToRepeat
             ? null
             : randomUUID();
-      if (key !== null) headers['Idempotency-Key'] = key;
+      if (key !== null) setHeader(headers, 'Idempotency-Key', key);
     }
-    Object.assign(headers, options.headers ?? {});
+    mergeHeaders(headers, options.headers);
     // A request that may have run although its answer was lost is sent again only when running
     // it twice is harmless:
     // - GET, PUT and PATCH;
@@ -227,7 +231,7 @@ export class HttpClient {
         throw wolvyError;
       }
 
-      if (answer.status >= 200 && answer.status < 300) return answer;
+      if ((answer.status >= 200 && answer.status < 300) || req.accept?.(answer) === true) return answer;
 
       const error = apiError(answer);
       if (attempt < maxRetries && isRetryable(answer.status, error.code) && (replaySafe || answer.status === 429)) {
@@ -509,6 +513,20 @@ function neverSent(cause: unknown): boolean {
     current = current['cause'];
   }
   return false;
+}
+
+/** Set a header, replacing one with the same name in any letter case. */
+function setHeader(headers: Record<string, string>, name: string, value: string): void {
+  const lower = name.toLowerCase();
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === lower) delete headers[key];
+  }
+  headers[name] = value;
+}
+
+/** Set every header of `extra` (later ones win), each replacing the same name in any letter case. */
+function mergeHeaders(headers: Record<string, string>, extra: Record<string, string> | undefined): void {
+  for (const [name, value] of Object.entries(extra ?? {})) setHeader(headers, name, value);
 }
 
 /** A header's value, whatever the letter case of its name; undefined when absent. */

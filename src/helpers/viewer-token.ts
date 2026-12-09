@@ -22,7 +22,8 @@ export interface SignViewerTokenOptions {
    * `true` for the account's number of days, or a whole number from 1 to 30 for fewer. Wolvy
    * uses the smaller of the token's days and the account's. Absent or `false`: the token only
    * streams. Adds the `dl` claim after `video`. Downloads of a viewer id containing "/" cannot be
-   * revoked through the API (`viewers.revokeDownloads()` needs the id in the path).
+   * revoked through the API (`viewers.revokeDownloads()` needs the id in the path). A viewer id
+   * of "." or ".." cannot be in a path at all, so a download token for it is refused.
    */
   allowDownload?: boolean | number;
 }
@@ -90,6 +91,12 @@ export function signViewerToken(
   }
 
   const dl = downloadClaim(options.allowDownload);
+  if (dl !== null && (vid === '.' || vid === '..')) {
+    throw new RangeError(
+      `signViewerToken: a viewer id of '${vid}' cannot be used with allowDownload, because its downloads ` +
+        'could not be revoked (viewers.revokeDownloads() needs the id in a URL path). Use another viewer id.',
+    );
+  }
 
   const exp = unixSeconds(options.now) + ttlSeconds;
   // The API's order: vid, exp, video, then dl only when a download is allowed.

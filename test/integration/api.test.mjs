@@ -284,7 +284,7 @@ describe('Developer API (local copy)', { skip: SKIP }, () => {
     });
 
     await ok('captions.list', wolvy.captions.list(VIDEO)).then((l) => assert.equal(l.data[0].language_code, 'en'));
-    // Captions are stored on the media server; this copy has none (MEDIA_SERVER_DOMAIN=invalid).
+    // Captions are stored on the media server, which this copy cannot reach.
     await fails('captions.create', wolvy.captions.create(VIDEO, { language_code: 'ar', content: 'WEBVTT\n\n' }, { maxRetries: 0 }), 'service_unavailable');
     await fails('captions.delete', wolvy.captions.delete(VIDEO, 'en', { maxRetries: 0 }), 'service_unavailable');
 

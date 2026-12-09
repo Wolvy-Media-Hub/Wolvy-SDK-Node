@@ -129,6 +129,24 @@ describe('requests', () => {
     );
   });
 
+  it('health.check() returns the degraded answer (HTTP 503 with the health body), once, without throwing', async () => {
+    const degraded = { object: 'health', status: 'degraded', database: 'unreachable' };
+    const { fetch, calls } = fakeFetch([answer(503, degraded)]);
+    assert.deepEqual(await client(fetch).health.check(), degraded);
+    assert.equal(calls.length, 1, 'not retried');
+  });
+
+  it('health.check(): a 5xx without the health body is still retried and thrown', async () => {
+    const { fetch, calls } = fakeFetch([
+      answer(503, apiErrorBody('api_error', 'service_unavailable', 'down')),
+      answer(503, '<html>Service Unavailable</html>'),
+    ]);
+    await assert.rejects(client(fetch, { maxRetries: 1 }).health.check(), WolvyServerError);
+    assert.equal(calls.length, 2);
+    const other = fakeFetch([answer(500, { object: 'health', status: 'degraded', database: 'unreachable' })]);
+    await assert.rejects(client(other.fetch, { maxRetries: 0 }).health.check(), WolvyServerError);
+  });
+
   it('resolves a 204 to undefined', async () => {
     const { fetch } = fakeFetch([answer(204)]);
     assert.equal(await client(fetch).videos.delete(VIDEO.id), undefined);
@@ -139,6 +157,31 @@ describe('requests', () => {
     await client(fetch, { defaultHeaders: { 'X-Team': 'a' } }).videos.retrieve(VIDEO.id, { headers: { 'X-Trace': 'b' } });
     assert.equal(calls[0].headers['x-team'], 'a');
     assert.equal(calls[0].headers['x-trace'], 'b');
+  });
+
+  it('a header given in another letter case replaces the SDK\'s, never sent beside it', async () => {
+    const { fetch, calls } = fakeFetch([answer(201, VIDEO)]);
+    const wolvy = client(fetch, { defaultHeaders: { accept: 'application/json; v=1', 'x-team': 'a' } });
+    await wolvy.videos.create(
+      { url: 'https://cdn.example.com/a.mp4' },
+      { headers: { 'idempotency-key': 'order-42', 'content-type': 'application/json; charset=utf-8', 'X-TEAM': 'b' } },
+    );
+    const sent = calls[0].headers;
+    assert.equal(sent['idempotency-key'], 'order-42');
+    assert.equal(sent['content-type'], 'application/json; charset=utf-8');
+    assert.equal(sent.accept, 'application/json; v=1');
+    assert.equal(sent['x-team'], 'b');
+    assert.equal(sent.authorization, `Bearer ${TEST_KEY}`);
+    // A default header cannot add a second Authorization either.
+    const other = fakeFetch([answer(200, VIDEO)]);
+    await client(other.fetch, { defaultHeaders: { authorization: 'Bearer someone-else' } }).videos.retrieve(VIDEO.id);
+    assert.equal(other.calls[0].headers.authorization, `Bearer ${TEST_KEY}`);
+  });
+
+  it('a per-call idempotency-key header in lower case is the one key, kept across retries', async () => {
+    const { fetch, calls } = fakeFetch([answer(503, apiErrorBody('api_error', 'service_unavailable', 'down')), answer(201, VIDEO)]);
+    await client(fetch).videos.create({ url: 'https://cdn.example.com/a.mp4' }, { headers: { 'idempotency-key': 'order-42' } });
+    assert.deepEqual(calls.map((c) => c.headers['idempotency-key']), ['order-42', 'order-42']);
   });
 });
 
@@ -324,6 +367,9 @@ describe('offline downloads', () => {
     assert.throws(() => wolvy.viewers.revokeDownloads(''), TypeError);
     assert.throws(() => wolvy.viewers.revokeDownloads(' \t\n'), TypeError);
     assert.throws(() => wolvy.viewers.revokeDownloads(42), TypeError);
+    for (const id of ['.', '..', ' .. ', '\t.\n']) {
+      assert.throws(() => wolvy.viewers.revokeDownloads(id), /viewer id of '\.{1,2}' cannot be used in a path/, JSON.stringify(id));
+    }
     assert.equal(calls.length, 0);
   });
 
@@ -801,7 +847,7 @@ describe('request safety', () => {
       [() => wolvy.playback.createToken('..', { viewer_id: 'u1' }), 'videoId'],
       [() => wolvy.analytics.video('..'), 'videoId'],
       [() => wolvy.viewers.retrieve('..'), 'viewerId'],
-      [() => wolvy.viewers.revokeDownloads('.'), 'viewerId'],
+      // viewers.revokeDownloads() says why in its own words: see 'offline downloads'.
     ];
     for (const [call, name] of attempts) {
       const error = await failure(call);

@@ -23,8 +23,8 @@ const DOCS = {
 const UNBOUND = 'eyJ2aWQiOiJ1c2VyLTg4MTMiLCJleHAiOjE3OTAwMDAwMDB9.XBNWyMiuLw0y7WlQkzO5s2N-eI8Ltxhs4N0uvDHM4ZM';
 const V = { video: 'vidA1' };
 
-// Made by the API's own input check and token minting code with time() pinned
-// (test/fixtures/viewer-token-vectors.php); covers PHP json_encode's escaping and trim.
+// Made by the API's own input check and token minting code with time() pinned (the generator
+// is not in this repository); covers PHP json_encode's escaping and trim.
 const PHP_VECTORS = JSON.parse(readFileSync(new URL('../fixtures/viewer-token-vectors.json', import.meta.url), 'utf8'));
 
 const decode = (vt) => JSON.parse(Buffer.from(vt.split('.')[0], 'base64url').toString('utf8'));
@@ -173,5 +173,15 @@ describe('offline downloads: allowDownload (since 2.1.0)', () => {
     for (const bad of ['7', 'true', [7], {}, 7n]) {
       assert.throws(() => sign(bad), TypeError, `allowDownload ${typeof bad} ${String(bad)}`);
     }
+  });
+
+  it('refuses a viewer id of "." or ".." with a download (its downloads could not be revoked), allows it without', () => {
+    const opts = (allowDownload) => ({ now: DOCS.exp - 3600, video: DOCS.video, allowDownload });
+    for (const id of ['.', '..', ' .. ', '\t.\n']) {
+      assert.throws(() => signViewerToken(id, 3600, DOCS.secret, opts(true)), /viewer id of '\.{1,2}' cannot be used with allowDownload/);
+      assert.throws(() => signViewerToken(id, 3600, DOCS.secret, opts(7)), RangeError);
+      assert.ok(signViewerToken(id, 3600, DOCS.secret, opts(false)));
+    }
+    assert.ok(signViewerToken('...', 3600, DOCS.secret, opts(true)), 'three dots are an ordinary path segment');
   });
 });
