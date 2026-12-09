@@ -30,7 +30,7 @@ const wolvy = new Wolvy({
 
 | Option | Default | |
 |---|---|---|
-| `apiKey` | `process.env.WOLVY_API_KEY` | A Developer API key, created in the dashboard (Settings → API) with the scopes you need |
+| `apiKey` | `process.env.WOLVY_API_KEY` | A Developer API key, created in the dashboard (Settings → API keys) with the scopes you need |
 | `baseUrl` | `https://api.wolvy.net/v1` | Include the `/v1`. Must be `https://` (`http://` only for `localhost`, `127.0.0.1` and `[::1]`); redirects are not followed |
 | `timeout` | `60000` | Milliseconds per attempt; `0` waits forever |
 | `maxRetries` | `2` | See [Retries](#retries-and-idempotency) |
