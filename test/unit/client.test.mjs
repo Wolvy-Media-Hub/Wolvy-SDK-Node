@@ -129,6 +129,24 @@ describe('requests', () => {
     );
   });
 
+  it('health.check() returns the degraded answer (HTTP 503 with the health body), once, without throwing', async () => {
+    const degraded = { object: 'health', status: 'degraded', database: 'unreachable' };
+    const { fetch, calls } = fakeFetch([answer(503, degraded)]);
+    assert.deepEqual(await client(fetch).health.check(), degraded);
+    assert.equal(calls.length, 1, 'not retried');
+  });
+
+  it('health.check(): a 5xx without the health body is still retried and thrown', async () => {
+    const { fetch, calls } = fakeFetch([
+      answer(503, apiErrorBody('api_error', 'service_unavailable', 'down')),
+      answer(503, '<html>Service Unavailable</html>'),
+    ]);
+    await assert.rejects(client(fetch, { maxRetries: 1 }).health.check(), WolvyServerError);
+    assert.equal(calls.length, 2);
+    const other = fakeFetch([answer(500, { object: 'health', status: 'degraded', database: 'unreachable' })]);
+    await assert.rejects(client(other.fetch, { maxRetries: 0 }).health.check(), WolvyServerError);
+  });
+
   it('resolves a 204 to undefined', async () => {
     const { fetch } = fakeFetch([answer(204)]);
     assert.equal(await client(fetch).videos.delete(VIDEO.id), undefined);

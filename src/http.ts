@@ -79,6 +79,11 @@ export interface ApiRequest {
    * still retried after network errors, timeouts and 5xx, since running it twice is harmless.
    */
   safeToRepeat?: boolean;
+  /**
+   * A non-2xx answer that is the result, not an error (GET /health answers "degraded" with HTTP
+   * 503): returned as it is, never retried or thrown.
+   */
+  accept?: (answer: RawAnswer) => boolean;
 }
 
 export interface RawAnswer {
@@ -227,7 +232,7 @@ export class HttpClient {
         throw wolvyError;
       }
 
-      if (answer.status >= 200 && answer.status < 300) return answer;
+      if ((answer.status >= 200 && answer.status < 300) || req.accept?.(answer) === true) return answer;
 
       const error = apiError(answer);
       if (attempt < maxRetries && isRetryable(answer.status, error.code) && (replaySafe || answer.status === 429)) {
